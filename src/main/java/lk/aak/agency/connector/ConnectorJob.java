@@ -37,8 +37,7 @@ public class ConnectorJob {
     @Column(name = "approval_hash", nullable = false, length = 64)
     private String approvalHash;
 
-    @Lob
-    @Column(name = "plan_json")
+    @Column(name = "plan_json", columnDefinition = "LONGTEXT")
     private String planJson;
 
     @Column(length = 64)
@@ -50,8 +49,7 @@ public class ConnectorJob {
     @Column(nullable = false)
     private boolean unsure;
 
-    @Lob
-    @Column(name = "steps_json")
+    @Column(name = "steps_json", columnDefinition = "LONGTEXT")
     private String stepsJson;
 
     @Column(name = "created_by", nullable = false, length = 100)
