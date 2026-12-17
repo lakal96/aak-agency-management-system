@@ -217,4 +217,19 @@ class LoadRequestApiTest {
         next();
         mvc.perform(get("/api/v1/load-requests/connector-status").header("Authorization", a)).andExpect(jsonPath("$.online").value(true)).andExpect(jsonPath("$.signedIn").value(true));
     }
+
+    @Test
+    void aPreSalesListIsHandedOverAsAPreSalesLoadAndStaysApart() throws Exception {
+        String a = token("OFFICE");
+        String body = "{\"vehicle\":\"MAKOLARTM-A\",\"forDate\":\"" + tomorrow() + "\",\"requestedBy\":\"Connect Plus\",\"sourceRef\":\"presales-A\",\"source\":\"presales\",\"lines\":[{\"productName\":\"ALPHA 50G MRP 50.00\",\"asked\":40,\"onLorry\":null}]}";
+        MvcResult r = mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk()).andReturn();
+        long id = Long.parseLong(r.getResponse().getContentAsString().replaceAll(".*\"id\":(\\d+).*", "$1"));
+        mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(jsonPath("$.outcome").value("unchanged"));
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.source").value("presales"));
+        people("POST", "/api/v1/load-requests/" + id + "/approve", a, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200);
+        String work = next();
+        assertTrue(work.contains("\"source\":\"presales\"") && work.contains("MAKOLARTM-A"), work);
+        mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content(body.replace("\"presales\"", "\"other\"").replace("presales-A", "x"))).andExpect(status().isBadRequest());
+    }
 }

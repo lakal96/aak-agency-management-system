@@ -169,17 +169,19 @@ public class LoadRequestService {
         LocalDate today = BusinessTime.today();
         if (in.forDate().isBefore(today.minusDays(1)) || in.forDate().isAfter(today.plusDays(2))) throw new IllegalArgumentException("Only today, tomorrow and the day after are accepted.");
         String ref = in.sourceRef() == null ? "" : in.sourceRef().trim();
+        String source = in.source() == null || in.source().isBlank() ? "inbox" : in.source().trim();
+        if (!source.equals("inbox") && !source.equals("presales")) throw new IllegalArgumentException("Unknown request source.");
         List<LoadRequest> sameDay = requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate());
         for (LoadRequest ex : sameDay) {
             if (!ex.getVehicleCode().equals(vehicle) || LoadRequest.CANCELLED.equals(ex.getStatus())) continue;
-            if (ex.getSource().equals("inbox") && ex.getSourceRef().equals(ref)) return new ImportResult(ex.getId(), "unchanged");
+            if (ex.getSource().equals(source) && ex.getSourceRef().equals(ref)) return new ImportResult(ex.getId(), "unchanged");
             if (!LoadRequest.NEW.equals(ex.getStatus())) return new ImportResult(ex.getId(), "ignored: the earlier request is already " + ex.getStatus().toLowerCase(Locale.ROOT));
         }
-        LoadRequest r = new LoadRequest(vehicle, in.forDate(), clean(in.requestedBy(), 100, "The name is missing."), "inbox", ref);
+        LoadRequest r = new LoadRequest(vehicle, in.forDate(), clean(in.requestedBy(), 100, "The name is missing."), source, ref);
         addLines(r, in.lines());
         replaceEarlierNew(r);
         requests.save(r);
-        audit.recordAs("connector", "LOAD_REQUEST_IMPORT", "LoadRequest", r.getId(), vehicle + " " + in.forDate() + " inbox " + ref + ", " + r.getLines().size() + " lines");
+        audit.recordAs("connector", "LOAD_REQUEST_IMPORT", "LoadRequest", r.getId(), vehicle + " " + in.forDate() + " " + source + " " + ref + ", " + r.getLines().size() + " lines");
         return new ImportResult(r.getId(), "created");
     }
 
@@ -202,7 +204,7 @@ public class LoadRequestService {
         addStep(job, apply ? "The connector started saving in Connect Plus" : "The connector started filling the Connect Plus screen");
         List<WorkLine> lines = new ArrayList<>();
         for (LoadRequestLine l : r.getLines()) if (l.getApproved() > 0) lines.add(new WorkLine(l.getProductName(), l.getApproved()));
-        return Optional.of(new Work(job.getId(), apply ? "APPLY" : "PREPARE", r.getId(), r.getVehicleCode(), r.getForDate(), job.getApprovalHash(), lines, apply ? job.getFingerprint() : null));
+        return Optional.of(new Work(job.getId(), apply ? "APPLY" : "PREPARE", r.getId(), r.getVehicleCode(), r.getForDate(), job.getApprovalHash(), lines, apply ? job.getFingerprint() : null, "presales".equals(r.getSource()) ? "presales" : "approved"));
     }
 
     public void progress(Long jobId, Progress in) {

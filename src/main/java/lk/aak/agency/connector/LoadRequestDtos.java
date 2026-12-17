@@ -38,13 +38,13 @@ public final class LoadRequestDtos {
     public record ConnectorStatus(LocalDateTime lastSeen, boolean online, Boolean signedIn, String note) { }
 
     // ---- connector side
-    public record ImportRequest(String vehicle, LocalDate forDate, String requestedBy, String sourceRef, List<LineIn> lines) { }
+    public record ImportRequest(String vehicle, LocalDate forDate, String requestedBy, String sourceRef, String source, List<LineIn> lines) { }
 
     public record ImportResult(Long id, String outcome) { }
 
     public record WorkLine(String productName, int quantity) { }
 
-    public record Work(Long jobId, String action, Long requestId, String vehicle, LocalDate forDate, String approvalHash, List<WorkLine> lines, String fingerprint) { }
+    public record Work(Long jobId, String action, Long requestId, String vehicle, LocalDate forDate, String approvalHash, List<WorkLine> lines, String fingerprint, String source) { }
 
     public record Progress(String message) { }
 
