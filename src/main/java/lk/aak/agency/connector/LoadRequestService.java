@@ -95,7 +95,7 @@ public class LoadRequestService {
     public RequestOut approve(Long id, String name, String login, boolean admin) {
         LoadRequest r = find(id);
         if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("This load is not waiting for approval (it is " + r.getStatus().toLowerCase(Locale.ROOT) + ").");
-        if (packs(r) <= 0) throw new IllegalArgumentException("Nothing to approve: every approved quantity is 0.");
+        if (!r.isReservation() && packs(r) <= 0) throw new IllegalArgumentException("Nothing to approve: every approved quantity is 0.");
         r.approve(name, login, hashOf(r));
         audit.record("LOAD_REQUEST_APPROVE", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + " " + packs(r) + " packs");
         return view(r, login, admin);
@@ -153,6 +153,30 @@ public class LoadRequestService {
         return view(r, login, admin);
     }
 
+    /** Starts the daily stock reservation for a day. One per day: a cancelled one does not count. */
+    public RequestOut createReservation(ReservationRequest in, String name, String login, boolean admin) {
+        if (in == null || in.forDate() == null) throw new IllegalArgumentException("The day is missing.");
+        LocalDate today = BusinessTime.today();
+        if (in.forDate().isBefore(today.minusDays(1)) || in.forDate().isAfter(today.plusDays(2))) throw new IllegalArgumentException("Only today, tomorrow and the day after are accepted.");
+        for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate()))
+            if (ex.isReservation() && !LoadRequest.CANCELLED.equals(ex.getStatus())) throw new IllegalArgumentException("A stock reservation for this day already exists.");
+        LoadRequest r = new LoadRequest(LoadRequest.RESERVATION_VEHICLE, in.forDate(), clean(name, 100, "Who is asking?"), LoadRequest.RESERVATION_SOURCE, "");
+        requests.save(r);
+        audit.record("RESERVATION_CREATE", "LoadRequest", r.getId(), "stock reservation " + in.forDate());
+        return view(r, login, admin);
+    }
+
+    /** Cancels a request nobody has saved. A busy job (reading or saving right now) must finish or be stopped first. */
+    public RequestOut cancelRequest(Long id, String login, boolean admin) {
+        LoadRequest r = find(id);
+        if (!LoadRequest.NEW.equals(r.getStatus()) && !LoadRequest.APPROVED.equals(r.getStatus())) throw new IllegalArgumentException("Only a request that is not saved yet can be cancelled (this one is " + r.getStatus().toLowerCase(Locale.ROOT) + ").");
+        if (!jobs.findByRequestIdAndStatusIn(r.getId(), List.of(ConnectorJob.PREPARING, ConnectorJob.APPLY_REQUESTED, ConnectorJob.APPLYING)).isEmpty()) throw new IllegalArgumentException("The connector is working on it right now. Stop that first, or wait for it to finish.");
+        cancelOpenJobs(r, "The request was cancelled");
+        r.cancel();
+        audit.record("LOAD_REQUEST_CANCEL", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate());
+        return view(r, login, admin);
+    }
+
     @Transactional(readOnly = true)
     public ConnectorStatus connectorStatus() {
         ConnectorHeartbeat b = beats.findById(1L).orElse(null);
@@ -174,7 +198,7 @@ public class LoadRequestService {
         List<LoadRequest> sameDay = requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate());
         for (LoadRequest ex : sameDay) {
             if (!ex.getVehicleCode().equals(vehicle) || LoadRequest.CANCELLED.equals(ex.getStatus())) continue;
-            if (ex.getSource().equals(source) && ex.getSourceRef().equals(ref)) return new ImportResult(ex.getId(), "unchanged");
+            if (ex.getSource().equals(source) && ex.getSourceRef().equals(ref)) { fillMissingPrices(ex, in.lines()); return new ImportResult(ex.getId(), "unchanged"); }
             if (!LoadRequest.NEW.equals(ex.getStatus())) return new ImportResult(ex.getId(), "ignored: the earlier request is already " + ex.getStatus().toLowerCase(Locale.ROOT));
         }
         LoadRequest r = new LoadRequest(vehicle, in.forDate(), clean(in.requestedBy(), 100, "The name is missing."), source, ref);
@@ -204,7 +228,7 @@ public class LoadRequestService {
         addStep(job, apply ? "The connector started saving in Connect Plus" : "The connector started filling the Connect Plus screen");
         List<WorkLine> lines = new ArrayList<>();
         for (LoadRequestLine l : r.getLines()) if (l.getApproved() > 0) lines.add(new WorkLine(l.getProductName(), l.getApproved()));
-        return Optional.of(new Work(job.getId(), apply ? "APPLY" : "PREPARE", r.getId(), r.getVehicleCode(), r.getForDate(), job.getApprovalHash(), lines, apply ? job.getFingerprint() : null, "presales".equals(r.getSource()) ? "presales" : "approved"));
+        return Optional.of(new Work(job.getId(), apply ? "APPLY" : "PREPARE", r.getId(), r.getVehicleCode(), r.getForDate(), job.getApprovalHash(), lines, apply ? job.getFingerprint() : null, "presales".equals(r.getSource()) ? "presales" : "approved", r.isReservation() ? "RESERVATION" : "LOAD"));
     }
 
     public void progress(Long jobId, Progress in) {
@@ -259,6 +283,17 @@ public class LoadRequestService {
         return t.substring(0, Math.min(max, t.length()));
     }
 
+    /** The same request handed in again may bring prices that were not known the first time. Quantities and approvals are never touched. */
+    private static void fillMissingPrices(LoadRequest ex, List<LineIn> incoming) {
+        if (incoming == null) return;
+        Map<String, Double> byName = new HashMap<>();
+        for (LineIn l : incoming) if (l != null && l.productName() != null && l.price() != null && l.price() > 0 && l.price() < 1_000_000) byName.put(l.productName().trim(), l.price());
+        for (LoadRequestLine l : ex.getLines()) {
+            Double p = byName.get(l.getProductName());
+            if (l.getPrice() == null && p != null) l.setPrice(java.math.BigDecimal.valueOf(p).setScale(2, java.math.RoundingMode.HALF_UP));
+        }
+    }
+
     private static void addLines(LoadRequest r, List<LineIn> lines) {
         if (lines == null || lines.isEmpty()) throw new IllegalArgumentException("Add at least one product.");
         if (lines.size() > MAX_LINES) throw new IllegalArgumentException("Too many products on one request (" + MAX_LINES + " at most).");
@@ -269,7 +304,8 @@ public class LoadRequestService {
             if (asked == 0) continue;
             Integer on = l.onLorry();
             if (on != null && (on < 0 || on > MAX_QTY)) throw new IllegalArgumentException("A lorry count must be a number from 0 to " + MAX_QTY + ".");
-            r.addLine(clean(l.productName(), 200, "A product name is missing."), asked, on);
+            LoadRequestLine made = r.addLine(clean(l.productName(), 200, "A product name is missing."), asked, on);
+            if (l.price() != null && l.price() > 0 && l.price() < 1_000_000) made.setPrice(java.math.BigDecimal.valueOf(l.price()).setScale(2, java.math.RoundingMode.HALF_UP));
         }
         if (r.getLines().isEmpty()) throw new IllegalArgumentException("Add at least one product with a quantity.");
     }
@@ -279,6 +315,19 @@ public class LoadRequestService {
         for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(incoming.getForDate(), incoming.getForDate())) {
             if (ex.getVehicleCode().equals(incoming.getVehicleCode()) && LoadRequest.NEW.equals(ex.getStatus())) ex.cancel();
         }
+    }
+
+    /** value of the approved quantities at the known selling prices; null when no line has a price */
+    static Double valueOf(LoadRequest r) {
+        java.math.BigDecimal t = java.math.BigDecimal.ZERO; boolean any = false;
+        for (LoadRequestLine l : r.getLines()) if (l.getPrice() != null && l.getApproved() > 0) { any = true; t = t.add(l.getPrice().multiply(java.math.BigDecimal.valueOf(l.getApproved()))); }
+        return any ? t.setScale(2, java.math.RoundingMode.HALF_UP).doubleValue() : null;
+    }
+
+    /** true when every line that is being loaded has a price, so the value is the whole load and not a part of it */
+    static boolean valueComplete(LoadRequest r) {
+        for (LoadRequestLine l : r.getLines()) if (l.getApproved() > 0 && l.getPrice() == null) return false;
+        return true;
     }
 
     static long packs(LoadRequest r) {
@@ -340,10 +389,10 @@ public class LoadRequestService {
 
     RequestOut view(LoadRequest r, String login, boolean admin) {
         List<LineOut> lines = new ArrayList<>();
-        for (LoadRequestLine l : r.getLines()) lines.add(new LineOut(l.getId(), l.getLineNo(), l.getProductName(), l.getAsked(), l.getOnLorry(), l.getApproved()));
+        for (LoadRequestLine l : r.getLines()) lines.add(new LineOut(l.getId(), l.getLineNo(), l.getProductName(), l.getAsked(), l.getOnLorry(), l.getApproved(), l.getPrice() == null ? null : l.getPrice().doubleValue()));
         ConnectorJob latest = r.getId() == null ? null : jobs.findFirstByRequestIdOrderByIdDesc(r.getId()).orElse(null);
-        return new RequestOut(r.getId(), r.getVehicleCode(), r.getForDate(), r.getRequestedBy(), r.getSource(), r.getSourceRef().isEmpty() ? null : r.getSourceRef(), r.getStatus(),
-                r.getApprovedBy(), r.getApprovedAt(), r.getCreatedAt(), lines, packs(r), latest == null ? null : jobView(latest, r, login, admin));
+        return new RequestOut(r.getId(), r.getVehicleCode(), r.getForDate(), r.getRequestedBy(), r.getSource(), r.getSourceRef().isEmpty() ? null : r.getSourceRef(), r.getStatus(), r.isReservation() ? "RESERVATION" : "LOAD",
+                r.getApprovedBy(), r.getApprovedAt(), r.getCreatedAt(), lines, packs(r), valueOf(r), valueComplete(r), latest == null ? null : jobView(latest, r, login, admin));
     }
 
     private JobOut jobView(ConnectorJob j, LoadRequest r, String login, boolean admin) {

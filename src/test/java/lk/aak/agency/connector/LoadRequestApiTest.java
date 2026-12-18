@@ -232,4 +232,72 @@ class LoadRequestApiTest {
         assertTrue(work.contains("\"source\":\"presales\"") && work.contains("MAKOLARTM-A"), work);
         mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content(body.replace("\"presales\"", "\"other\"").replace("presales-A", "x"))).andExpect(status().isBadRequest());
     }
+
+    @Test
+    void theValueOfALoadInRupeesFollowsTheApprovedQuantitiesAndSaysWhenPricesAreMissing() throws Exception {
+        String a = token("OFFICE");
+        String body = "{\"vehicle\":\"MAKOLARTM-AV3\",\"forDate\":\"" + tomorrow() + "\",\"requestedBy\":\"x\",\"sourceRef\":\"val-1\",\"lines\":["
+                + "{\"productName\":\"ALPHA 50G MRP 50.00\",\"asked\":72,\"price\":40.5},{\"productName\":\"BETA 100G MRP 100.00\",\"asked\":24,\"price\":90}]}";
+        MvcResult r = mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content(body)).andExpect(status().isOk()).andReturn();
+        long id = Long.parseLong(r.getResponse().getContentAsString().replaceAll(".*\"id\":(\\d+).*", "$1"));
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.value").value(5076.0)).andExpect(jsonPath("$.valueComplete").value(true)).andExpect(jsonPath("$.lines[0].price").value(40.5));
+        String line2 = mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andReturn().getResponse().getContentAsString().replaceAll(".*\"lines\":\\[\\{\"id\":\\d+.*?\\},\\{\"id\":(\\d+).*", "$1");
+        people("PUT", "/api/v1/load-requests/" + id + "/lines", a, "{\"lines\":[{\"id\":" + line2 + ",\"approved\":0}]}", 200);
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.value").value(2916.0));
+        // no prices known: no value and not complete
+        long plain = importRequest("val-2");
+        mvc.perform(get("/api/v1/load-requests/" + plain).header("Authorization", a)).andExpect(jsonPath("$.value").doesNotExist()).andExpect(jsonPath("$.valueComplete").value(false));
+        // the same request handed in again with prices fills them in, even after approval, and changes nothing else
+        people("POST", "/api/v1/load-requests/" + plain + "/approve", a, null, 200);
+        mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content(importBody("val-2").replace("\"asked\":72,", "\"asked\":72,\"price\":10,").replace("\"asked\":24,", "\"asked\":24,\"price\":5,"))).andExpect(jsonPath("$.outcome").value("unchanged"));
+        mvc.perform(get("/api/v1/load-requests/" + plain).header("Authorization", a)).andExpect(jsonPath("$.value").value(840.0)).andExpect(jsonPath("$.status").value("APPROVED")).andExpect(jsonPath("$.packs").value(96));
+    }
+
+    @Test
+    void aRequestThatIsNotSavedCanBeCancelledButNotWhileTheConnectorIsWorkingOnIt() throws Exception {
+        String a = token("OFFICE");
+        long id = importRequest("30");
+        people("POST", "/api/v1/load-requests/" + id + "/cancel", a, null, 200);
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("CANCELLED"));
+        people("POST", "/api/v1/load-requests/" + id + "/cancel", a, null, 400);                 // already cancelled
+        long id2 = importRequest("31");
+        people("POST", "/api/v1/load-requests/" + id2 + "/approve", a, null, 200);
+        people("POST", "/api/v1/load-requests/" + id2 + "/prepare", a, null, 200);
+        next();                                                                                    // the connector is reading Connect Plus
+        people("POST", "/api/v1/load-requests/" + id2 + "/cancel", a, null, 400);
+        prepared(jobId(id2, a), true);                                                             // ready: cancelling takes the preparation with it
+        people("POST", "/api/v1/load-requests/" + id2 + "/cancel", a, null, 200);
+        mvc.perform(get("/api/v1/load-requests/" + id2).header("Authorization", a)).andExpect(jsonPath("$.status").value("CANCELLED")).andExpect(jsonPath("$.job.status").value("CANCELLED"));
+        people("POST", "/api/v1/load-requests/" + id2 + "/cancel", token("SALES_REP"), null, 403);
+    }
+
+    @Test
+    void theDailyStockReservationFollowsTheSameApprovalPrepareAndSecondPersonSavePath() throws Exception {
+        String a = token("OFFICE"), b = token("OFFICE"), day = "{\"forDate\":\"" + tomorrow() + "\"}";
+        people("POST", "/api/v1/load-requests/reservation", token("SALES_REP"), day, 403);
+        MvcResult r = mvc.perform(post("/api/v1/load-requests/reservation").header("Authorization", a).contentType(MediaType.APPLICATION_JSON).content(day))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.kind").value("RESERVATION")).andExpect(jsonPath("$.lines.length()").value(0)).andExpect(jsonPath("$.status").value("NEW")).andReturn();
+        long id = Long.parseLong(r.getResponse().getContentAsString().replaceAll(".*\"id\":(\\d+).*", "$1"));
+        people("POST", "/api/v1/load-requests/reservation", a, day, 400);                          // one per day
+        people("POST", "/api/v1/load-requests/" + id + "/approve", a, null, 200);                  // no quantities to approve
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200);
+        String work = next();
+        assertTrue(work.contains("\"kind\":\"RESERVATION\"") && work.contains("\"action\":\"PREPARE\"") && work.contains("\"lines\":[]"), work);
+        String job = jobId(id, a);
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/prepared").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ok\":true,\"issues\":[],\"warnings\":[],\"plan\":{\"lines\":[[\"MAKOLARTM-A\",45151],[\"MAKOLARTM-AV3\",30096],[\"MAKOLARTM-AV2\",30059],[\"SMMTMAKOLA-A\",45100]],\"packs\":150406,\"amount\":0},\"fingerprint\":\"fp\"}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", b)).andExpect(jsonPath("$.job.status").value("READY")).andExpect(jsonPath("$.job.plan.lines.length()").value(4)).andExpect(jsonPath("$.job.plan.packs").value(150406)).andExpect(jsonPath("$.job.canApplyBy").value(true));
+        people("POST", "/api/v1/load-requests/" + id + "/apply", a, "{\"jobId\":" + job + "}", 400);   // the approver cannot save it
+        people("POST", "/api/v1/load-requests/" + id + "/apply", b, "{\"jobId\":" + job + "}", 200);
+        assertTrue(next().contains("\"action\":\"APPLY\""));
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/applied").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content("{\"ok\":true,\"verified\":true,\"unsure\":false,\"result\":{}}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("SAVED"));
+        // a cancelled reservation does not block a new one for the day
+        String other = "{\"forDate\":\"" + tomorrow().plusDays(1) + "\"}";
+        MvcResult r2 = mvc.perform(post("/api/v1/load-requests/reservation").header("Authorization", a).contentType(MediaType.APPLICATION_JSON).content(other)).andExpect(status().isOk()).andReturn();
+        long id2 = Long.parseLong(r2.getResponse().getContentAsString().replaceAll(".*\"id\":(\\d+).*", "$1"));
+        people("POST", "/api/v1/load-requests/" + id2 + "/cancel", a, null, 200);
+        people("POST", "/api/v1/load-requests/reservation", a, other, 200);
+    }
 }

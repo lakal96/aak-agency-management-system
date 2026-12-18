@@ -12,7 +12,7 @@ public final class LoadRequestDtos {
 
     private LoadRequestDtos() { }
 
-    public record LineIn(String productName, Integer asked, Integer onLorry) { }
+    public record LineIn(String productName, Integer asked, Integer onLorry, Double price) { }
 
     public record CreateRequest(String vehicle, LocalDate forDate, String requestedBy, List<LineIn> lines) { }
 
@@ -22,7 +22,9 @@ public final class LoadRequestDtos {
 
     public record ApplyRequest(Long jobId) { }
 
-    public record LineOut(Long id, int lineNo, String productName, int asked, Integer onLorry, int approved) { }
+    public record ReservationRequest(LocalDate forDate) { }
+
+    public record LineOut(Long id, int lineNo, String productName, int asked, Integer onLorry, int approved, Double price) { }
 
     public record Step(String at, String msg) { }
 
@@ -32,8 +34,8 @@ public final class LoadRequestDtos {
     public record JobOut(Long id, String status, Plan plan, String error, boolean unsure, List<Step> steps, String createdBy, String appliedBy,
                          String override, LocalDateTime preparedAt, LocalDateTime finishedAt, boolean canApplyBy) { }
 
-    public record RequestOut(Long id, String vehicle, LocalDate forDate, String requestedBy, String source, String sourceRef, String status,
-                             String approvedBy, LocalDateTime approvedAt, LocalDateTime createdAt, List<LineOut> lines, long packs, JobOut job) { }
+    public record RequestOut(Long id, String vehicle, LocalDate forDate, String requestedBy, String source, String sourceRef, String status, String kind,
+                             String approvedBy, LocalDateTime approvedAt, LocalDateTime createdAt, List<LineOut> lines, long packs, Double value, boolean valueComplete, JobOut job) { }
 
     public record ConnectorStatus(LocalDateTime lastSeen, boolean online, Boolean signedIn, String note) { }
 
@@ -44,7 +46,7 @@ public final class LoadRequestDtos {
 
     public record WorkLine(String productName, int quantity) { }
 
-    public record Work(Long jobId, String action, Long requestId, String vehicle, LocalDate forDate, String approvalHash, List<WorkLine> lines, String fingerprint, String source) { }
+    public record Work(Long jobId, String action, Long requestId, String vehicle, LocalDate forDate, String approvalHash, List<WorkLine> lines, String fingerprint, String source, String kind) { }
 
     public record Progress(String message) { }
 

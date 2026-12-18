@@ -72,6 +72,16 @@ public class LoadRequestApiController {
         return service.apply(id, body, a.getName(), a.getName(), admin(a));
     }
 
+    @PostMapping("/reservation")
+    public RequestOut createReservation(@RequestBody ReservationRequest body, Authentication a) {
+        return service.createReservation(body, a.getName(), a.getName(), admin(a));
+    }
+
+    @PostMapping("/{id}/cancel")
+    public RequestOut cancel(@PathVariable Long id, Authentication a) {
+        return service.cancelRequest(id, a.getName(), admin(a));
+    }
+
     @PostMapping("/{id}/cancel-job")
     public RequestOut cancelJob(@PathVariable Long id, Authentication a) {
         return service.cancelJob(id, a.getName(), admin(a));

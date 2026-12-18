@@ -30,6 +30,10 @@ public class LoadRequestLine {
     @Column(nullable = false)
     private int approved;
 
+    /** selling price of one pack, when known (from Connect Plus). Only used to show the value of the load. */
+    @Column(precision = 12, scale = 2)
+    private java.math.BigDecimal price;
+
     protected LoadRequestLine() { }
 
     LoadRequestLine(LoadRequest request, int lineNo, String productName, int asked, Integer onLorry) {
@@ -48,4 +52,6 @@ public class LoadRequestLine {
     public Integer getOnLorry() { return onLorry; }
     public int getApproved() { return approved; }
     void setApproved(int approved) { this.approved = approved; }
+    public java.math.BigDecimal getPrice() { return price; }
+    void setPrice(java.math.BigDecimal price) { this.price = price; }
 }

@@ -31,7 +31,7 @@ public class LoadRequest {
     @Column(name = "requested_by", nullable = false, length = 100)
     private String requestedBy;
 
-    @Column(nullable = false, length = 10)
+    @Column(nullable = false, length = 20)
     private String source;
 
     @Column(name = "source_ref", nullable = false, length = 60)
@@ -100,6 +100,11 @@ public class LoadRequest {
 
     void markSaved() { this.status = SAVED; touch(); }
     void cancel() { this.status = CANCELLED; touch(); }
+
+    public static final String RESERVATION_VEHICLE = "RESERVATION";
+    public static final String RESERVATION_SOURCE = "reservation";
+    /** the daily stock reservation (one for all four pre-sales lorries) travels as a request without product lines */
+    public boolean isReservation() { return RESERVATION_SOURCE.equals(source); }
     void touch() { this.updatedAt = BusinessTime.now(); }
 
     public Long getId() { return id; }
