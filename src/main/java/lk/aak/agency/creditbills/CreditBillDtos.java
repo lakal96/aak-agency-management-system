@@ -26,5 +26,7 @@ public final class CreditBillDtos {
 
     public record Summary(LocalDate asOf, int openBills, BigDecimal outstanding, BigDecimal collectedTotal, Ageing ageing, List<LorryOut> lorries, List<ShopOut> shops) { }
 
+    public record ConfirmedIn(boolean confirmedAsCredit) { }
+
     public record BackfillOut(int requestsLooked, int billsAdded) { }
 }

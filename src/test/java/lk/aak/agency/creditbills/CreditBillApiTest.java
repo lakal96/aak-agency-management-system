@@ -17,6 +17,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.LocalDate;
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -163,5 +164,35 @@ class CreditBillApiTest {
                 .andExpect(jsonPath("$.ageing.upTo7").value(17732.96)).andExpect(jsonPath("$.ageing.over30").value(0))
                 .andExpect(jsonPath("$.lorries.length()").value(2)).andExpect(jsonPath("$.shops[0].shopName").value("ZEON STORES")).andExpect(jsonPath("$.shops[0].openBills").value(2))
                 .andExpect(jsonPath("$.shops[0].outstanding").value(17132.96)).andExpect(jsonPath("$.shops[0].oldestDays").value(4)).andExpect(jsonPath("$.shops[1].outstanding").value(600.0));
+    }
+
+    @Test
+    void billsOfAReadingConfirmedByHandInConnectPlusCanBeTakenOnceAfterAPersonSaysSo() throws Exception {
+        String a = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString();
+        String created = people("POST", "/api/v1/load-requests/rd-sales", a, "{\"vehicle\":\"" + AV3 + "\",\"forDate\":\"" + day + "\"}", 200);
+        long id = Long.parseLong(created.replaceAll(".*\"id\":(\\d+).*", "$1"));
+        people("POST", "/api/v1/credit-bills/from-reading/" + id, a, "{\"confirmedAsCredit\":true}", 400);          // nothing was read yet
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200);
+        connector("/api/v1/connector/jobs/next", "{\"signedIn\":true,\"note\":\"test\"}");
+        String job = people("GET", "/api/v1/load-requests/" + id, a, null, 200).replaceAll(".*\"job\":\\{\"id\":(\\d+).*", "$1");
+        connector("/api/v1/connector/jobs/" + job + "/prepared", "{\"ok\":true,\"issues\":[],\"warnings\":[],\"plan\":{\"lines\":" + TWO_BILLS + ",\"packs\":5,\"amount\":1},\"fingerprint\":\"fp\"}");
+        people("POST", "/api/v1/credit-bills/from-reading/" + id, token("SALES_REP"), "{\"confirmedAsCredit\":true}", 403);
+        people("POST", "/api/v1/credit-bills/from-reading/" + id, a, "{\"confirmedAsCredit\":false}", 400);         // a person must say so
+        assertTrue(people("POST", "/api/v1/credit-bills/from-reading/" + id, a, "{\"confirmedAsCredit\":true}", 200).contains("\"billsAdded\":2"));
+        assertTrue(people("POST", "/api/v1/credit-bills/from-reading/" + id, a, "{\"confirmedAsCredit\":true}", 200).contains("\"billsAdded\":0"));   // not twice
+        mvc.perform(get("/api/v1/credit-bills").header("Authorization", a)).andExpect(jsonPath("$.length()").value(2));
+    }
+
+    @Test
+    void aReadingWithProblemsCannotBeTakenOntoTheList() throws Exception {
+        String a = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString();
+        String created = people("POST", "/api/v1/load-requests/rd-sales", a, "{\"vehicle\":\"" + AV3 + "\",\"forDate\":\"" + day + "\"}", 200);
+        long id = Long.parseLong(created.replaceAll(".*\"id\":(\\d+).*", "$1"));
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200);
+        connector("/api/v1/connector/jobs/next", "{\"signedIn\":true,\"note\":\"test\"}");
+        String job = people("GET", "/api/v1/load-requests/" + id, a, null, 200).replaceAll(".*\"job\":\\{\"id\":(\\d+).*", "$1");
+        connector("/api/v1/connector/jobs/" + job + "/prepared", "{\"ok\":false,\"issues\":[\"count differs\"],\"warnings\":[],\"plan\":{\"lines\":" + TWO_BILLS + ",\"packs\":5,\"amount\":1},\"fingerprint\":\"fp\"}");
+        people("POST", "/api/v1/credit-bills/from-reading/" + id, a, "{\"confirmedAsCredit\":true}", 400);
+        mvc.perform(get("/api/v1/credit-bills").header("Authorization", a)).andExpect(jsonPath("$.length()").value(0));
     }
 }

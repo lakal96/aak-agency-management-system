@@ -90,6 +90,28 @@ public class CreditBillService {
         return new BackfillOut(looked, added);
     }
 
+    /**
+     * The bills of an RD sales reading were confirmed as credit in Connect Plus by a person OUTSIDE this system (not through its Save).
+     * A person says so; the bills come from the reading this system took, never from typing. Safe to run again.
+     */
+    public BackfillOut captureFromReading(Long requestId, boolean confirmedAsCredit, String by) {
+        if (!confirmedAsCredit) throw new IllegalArgumentException("Say that these bills were confirmed as credit in Connect Plus.");
+        LoadRequest r = requests.findById(requestId).orElseThrow(() -> new NoSuchElementException("That request was not found."));
+        if (!r.isRdSales()) throw new IllegalArgumentException("Only an RD sales request has bills.");
+        ConnectorJob j = jobs.findByRequestIdAndStatusIn(r.getId(), List.of(ConnectorJob.SAVED, ConnectorJob.READY, ConnectorJob.CANCELLED)).stream()
+                .filter(x -> x.getPlanJson() != null && x.getPlanJson().contains("\"lines\"")).max(Comparator.comparing(ConnectorJob::getId))
+                .orElseThrow(() -> new IllegalArgumentException("No reading of these bills exists."));
+        try {
+            Map<String, Object> plan = json.readValue(j.getPlanJson(), new TypeReference<Map<String, Object>>() { });
+            if (plan.get("issues") instanceof List<?> issues && !issues.isEmpty()) throw new IllegalArgumentException("The reading had problems, so its bills cannot be used.");
+        } catch (JacksonException e) {
+            throw new IllegalArgumentException("The reading could not be understood.");
+        }
+        int added = capture(r, j.getPlanJson());
+        audit.recordAs(by, "CREDIT_BILLS_FROM_READING", "LoadRequest", r.getId(), by + " said these were confirmed as credit in Connect Plus outside this system; " + added + " bills added for " + r.getVehicleCode() + " " + r.getForDate());
+        return new BackfillOut(1, added);
+    }
+
     // ------------------------------------------------------------------ people
 
     @Transactional(readOnly = true)

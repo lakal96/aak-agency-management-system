@@ -38,6 +38,12 @@ public class CreditBillApiController {
         return service.reverse(paymentId, in, a.getName());
     }
 
+    /** The owner confirmed this RD sales reading as credit in Connect Plus by hand: take its bills onto the list. */
+    @PostMapping("/from-reading/{requestId}")
+    public BackfillOut fromReading(@PathVariable Long requestId, @RequestBody ConfirmedIn in, Authentication a) {
+        return service.captureFromReading(requestId, in != null && in.confirmedAsCredit(), a.getName());
+    }
+
     @PostMapping("/backfill")
     public BackfillOut backfill(Authentication a) {
         return service.backfill(a.getName());
