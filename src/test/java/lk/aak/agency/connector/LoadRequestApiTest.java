@@ -360,4 +360,84 @@ class LoadRequestApiTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("created"));
         mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("NEW"));   // not cancelled by the new draft
     }
+
+    // ---------------------------------------------------------------- the evening RD sales (read first, approve what was read, another person saves)
+
+    private long rd(String auth, String vehicle, String day, int expected) throws Exception {
+        var res = mvc.perform(post("/api/v1/load-requests/rd-sales").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"vehicle\":\"" + vehicle + "\",\"forDate\":\"" + day + "\"}")).andExpect(status().is(expected)).andReturn();
+        return expected == 200 ? Long.parseLong(res.getResponse().getContentAsString().replaceAll(".*\"id\":(\\d+).*", "$1")) : -1;
+    }
+
+    private void rdReady(String job, String fp) throws Exception {
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/prepared").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ok\":true,\"issues\":[],\"warnings\":[\"bill 8837 (SIRIL STORES): market return 8491.50 taken off\"],\"plan\":{\"lines\":[[\"8834 ZEON STORES\",16632.96]],\"packs\":19,\"amount\":139037.66},\"fingerprint\":\"" + fp + "\"}")).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void rdSalesNeedAValidLorryAndDayAndOnlyOnePerLorryAndDay() throws Exception {
+        String a = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString(), av4 = "MAKOLARTM-AV4";
+        rd(token("SALES_REP"), av4, day, 403);
+        rd(a, "NOPE", day, 400);
+        rd(a, av4, BusinessTime.today().plusDays(1).toString(), 400);
+        rd(a, av4, BusinessTime.today().minusDays(9).toString(), 400);
+        long id = rd(a, av4, day, 200);
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.kind").value("RD_SALES")).andExpect(jsonPath("$.status").value("NEW")).andExpect(jsonPath("$.lines.length()").value(0));
+        rd(token("OFFICE"), av4, day, 400);
+        people("POST", "/api/v1/load-requests/" + id + "/cancel", a, null, 200);
+        rd(a, av4, day, 200);                                                                  // a cancelled one does not count
+    }
+
+    @Test
+    void rdSalesCannotBeApprovedBeforeTheBillsAreReadAndOnlyAfterReadingAreSavedByAnotherPerson() throws Exception {
+        String a = token("OFFICE"), b = token("OFFICE"), c = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString();
+        long id = rd(a, "MAKOLARTM-AV3", day, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 400);            // nothing was read yet
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200);            // reading needs no approval: it saves nothing
+        String work = next();
+        assertTrue(work.contains("\"kind\":\"RD_SALES\"") && work.contains("\"action\":\"PREPARE\"") && work.contains("\"lines\":[]"), work);
+        String job = jobId(id, a);
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 400);            // the reading is not finished
+        rdReady(job, "fr1");
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.job.status").value("READY")).andExpect(jsonPath("$.job.plan.packs").value(19)).andExpect(jsonPath("$.job.canApplyBy").value(false));
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 200);
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", c)).andExpect(jsonPath("$.status").value("APPROVED")).andExpect(jsonPath("$.job.canApplyBy").value(true));
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", b, null, 400);            // approved bills cannot be silently re-read
+        people("POST", "/api/v1/load-requests/" + id + "/apply", b, "{\"jobId\":" + job + "}", 400);   // the approver cannot save
+        people("POST", "/api/v1/load-requests/" + id + "/apply", c, "{\"jobId\":" + job + "}", 200);
+        String apply = next();
+        assertTrue(apply.contains("\"action\":\"APPLY\"") && apply.contains("\"kind\":\"RD_SALES\"") && apply.contains("\"fingerprint\":\"fr1\""), apply);
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/applied").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content("{\"ok\":true,\"verified\":true,\"unsure\":false,\"result\":{}}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("SAVED"));
+    }
+
+    @Test
+    void rdSalesReadButNotApprovedCannotBeSavedByAnyone() throws Exception {
+        String a = token("OFFICE"), c = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString();
+        long id = rd(a, "MAKOLARTM-AV3", day, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200); next(); String job = jobId(id, a); rdReady(job, "fr1");
+        people("POST", "/api/v1/load-requests/" + id + "/apply", c, "{\"jobId\":" + job + "}", 400);
+    }
+
+    @Test
+    void openingRdSalesAgainWithdrawsTheReadingSoNewBillsMustBeLookedAtAgain() throws Exception {
+        String a = token("OFFICE"), b = token("OFFICE"), c = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString();
+        long id = rd(a, "MAKOLARTM-AV3", day, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200); next(); String job = jobId(id, a); rdReady(job, "fr1");
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/reopen", b, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/apply", c, "{\"jobId\":" + job + "}", 400);   // the old reading is cancelled
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 400);            // and a new one is needed
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200);
+    }
+
+    @Test
+    void rdSalesNeverBlockOrReplaceALoadDraftOfTheSameLorryAndDay() throws Exception {
+        String a = token("OFFICE"), day = BusinessTime.today().toString();
+        long id = rd(a, "MAKOLARTM-AV3", day, 200);
+        mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"vehicle\":\"MAKOLARTM-AV3\",\"forDate\":\"" + day + "\",\"requestedBy\":\"Test\",\"sourceRef\":\"ps-rd\",\"source\":\"presales\",\"lines\":[{\"productName\":\"A MRP 10.00\",\"asked\":5,\"onLorry\":0,\"price\":9.0}]}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("created"));
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("NEW"));
+    }
 }

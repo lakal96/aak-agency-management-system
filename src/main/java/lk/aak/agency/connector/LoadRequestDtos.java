@@ -28,6 +28,8 @@ public final class LoadRequestDtos {
 
     public record CountIn(Integer counted) { }
 
+    public record RdSalesRequest(String vehicle, LocalDate forDate) { }
+
     public record LineOut(Long id, int lineNo, String productName, int asked, Integer onLorry, int approved, Double price) { }
 
     public record Step(String at, String msg) { }

@@ -85,7 +85,7 @@ public class TodayService {
 
         for (var e : SHORT.entrySet()) {
             String v = e.getKey();
-            LoadRequest load = reqs.stream().filter((r) -> r.getVehicleCode().equals(v) && !r.isReservation() && !r.isUnload() && !LoadRequest.CANCELLED.equals(r.getStatus())).findFirst().orElse(null);
+            LoadRequest load = reqs.stream().filter((r) -> r.getVehicleCode().equals(v) && r.isLoad() && !LoadRequest.CANCELLED.equals(r.getStatus())).findFirst().orElse(null);
             StockSnapshot open = snaps.findFirstByScopeAndStatusOrderByIdDesc(v, StockSnapshot.OK).orElse(null);
             boolean openForDay = open != null && d.equals(open.getAsOfDate());
             long packs = load == null ? 0 : load.getLines().stream().mapToLong((l) -> l.getApproved() > 0 ? l.getApproved() : l.getAsked()).sum();

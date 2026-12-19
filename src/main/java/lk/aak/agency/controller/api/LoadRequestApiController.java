@@ -82,6 +82,11 @@ public class LoadRequestApiController {
         return service.createUnload(body, a.getName(), a.getName(), admin(a));
     }
 
+    @PostMapping("/rd-sales")
+    public RequestOut createRdSales(@RequestBody RdSalesRequest body, Authentication a) {
+        return service.createRdSales(body, a.getName(), a.getName(), admin(a));
+    }
+
     @PutMapping("/{id}/count")
     public RequestOut setCount(@PathVariable Long id, @RequestBody CountIn body, Authentication a) {
         return service.setCount(id, body, a.getName(), admin(a));

@@ -99,6 +99,12 @@ public class LoadRequestService {
         if (r.isUnload()) {
             if (r.getCountedTotal() == null) throw new IllegalArgumentException("Type the packs counted on the lorry first.");
             if (!admin && r.getRequestedBy().equalsIgnoreCase(name)) throw new IllegalArgumentException("The person who counted cannot also approve the count. Ask another checker (the owner may).");
+        } else if (r.isRdSales()) {
+            // the approval is of the bills that were READ from Connect Plus: there must be a fresh, ready reading of exactly this request
+            ConnectorJob seen = jobs.findFirstByRequestIdOrderByIdDesc(r.getId()).orElse(null);
+            if (seen == null || !ConnectorJob.READY.equals(seen.getStatus())) throw new IllegalArgumentException("Read the bills from Connect Plus first (press Read the bills). Approve only what you have looked at.");
+            expire(seen);
+            if (!ConnectorJob.READY.equals(seen.getStatus())) throw new IllegalArgumentException("The reading is too old. Read the bills again, then approve.");
         } else if (!r.isReservation() && packs(r) <= 0) throw new IllegalArgumentException("Nothing to approve: every approved quantity is 0.");
         r.approve(name, login, hashOf(r));
         audit.record("LOAD_REQUEST_APPROVE", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + " " + packs(r) + " packs");
@@ -117,11 +123,16 @@ public class LoadRequestService {
 
     public RequestOut prepare(Long id, String name, String login, boolean admin) {
         LoadRequest r = find(id);
-        if (!LoadRequest.APPROVED.equals(r.getStatus())) throw new IllegalArgumentException("Approve the load first.");
-        if (!hashOf(r).equals(r.getApprovalHash())) throw new IllegalArgumentException("The approved quantities changed after approval. Re-open the load and approve it again.");
+        if (r.isRdSales()) {
+            // RD sales are read first and approved afterwards: the reading is the thing a person approves
+            if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("This has been approved already. Open it again if the bills must be read again.");
+        } else {
+            if (!LoadRequest.APPROVED.equals(r.getStatus())) throw new IllegalArgumentException("Approve the load first.");
+            if (!hashOf(r).equals(r.getApprovalHash())) throw new IllegalArgumentException("The approved quantities changed after approval. Re-open the load and approve it again.");
+        }
         if (!jobs.findByRequestIdAndStatusIn(r.getId(), List.of(ConnectorJob.APPLYING, ConnectorJob.APPLY_REQUESTED)).isEmpty()) throw new IllegalArgumentException("It is being saved right now.");
         cancelOpenJobs(r, "Replaced by a newer preparation");
-        ConnectorJob job = new ConnectorJob(r, r.getApprovalHash(), name);
+        ConnectorJob job = new ConnectorJob(r, r.isRdSales() ? hashOf(r) : r.getApprovalHash(), name);
         addStep(job, "Prepare asked by " + name + ". Nothing will be saved in Connect Plus.");
         jobs.save(job);
         audit.record("LOAD_PREPARE", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate());
@@ -187,6 +198,21 @@ public class LoadRequestService {
         return view(r, login, admin);
     }
 
+    /** Starts the evening RD sales of one lorry. Nothing is typed: the connector reads the bills, a person approves what was read, another person saves. */
+    public RequestOut createRdSales(RdSalesRequest in, String name, String login, boolean admin) {
+        if (in == null || in.forDate() == null) throw new IllegalArgumentException("The day is missing.");
+        String vehicle = clean(in.vehicle(), 60, "The lorry is missing.");
+        if (!StockSnapService.LORRIES.contains(vehicle)) throw new IllegalArgumentException("Unknown lorry.");
+        LocalDate today = BusinessTime.today();
+        if (in.forDate().isBefore(today.minusDays(4)) || in.forDate().isAfter(today)) throw new IllegalArgumentException("RD sales can be started for today or the last four days.");
+        for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate()))
+            if (ex.isRdSales() && ex.getVehicleCode().equals(vehicle) && !LoadRequest.CANCELLED.equals(ex.getStatus())) throw new IllegalArgumentException("RD sales for this lorry and day already exist (they are " + ex.getStatus().toLowerCase(Locale.ROOT) + ").");
+        LoadRequest r = new LoadRequest(vehicle, in.forDate(), clean(name, 100, "Who is asking?"), LoadRequest.RD_SALES_SOURCE, "");
+        requests.save(r);
+        audit.record("RDSALES_CREATE", "LoadRequest", r.getId(), vehicle + " " + in.forDate());
+        return view(r, login, admin);
+    }
+
     /** The count can only change while nobody has approved it; changing it later needs a re-open, so an approved count can never move. */
     public RequestOut setCount(Long id, CountIn in, String login, boolean admin) {
         LoadRequest r = find(id);
@@ -233,7 +259,7 @@ public class LoadRequestService {
         if (!source.equals("inbox") && !source.equals("presales")) throw new IllegalArgumentException("Unknown request source.");
         List<LoadRequest> sameDay = requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate());
         for (LoadRequest ex : sameDay) {
-            if (!ex.getVehicleCode().equals(vehicle) || ex.isUnload() || LoadRequest.CANCELLED.equals(ex.getStatus())) continue;
+            if (!ex.getVehicleCode().equals(vehicle) || !ex.isLoad() || LoadRequest.CANCELLED.equals(ex.getStatus())) continue;
             if (ex.getSource().equals(source) && ex.getSourceRef().equals(ref)) { fillMissingPrices(ex, in.lines()); return new ImportResult(ex.getId(), "unchanged"); }
             if (!LoadRequest.NEW.equals(ex.getStatus())) return new ImportResult(ex.getId(), "ignored: the earlier request is already " + ex.getStatus().toLowerCase(Locale.ROOT));
         }
@@ -255,7 +281,8 @@ public class LoadRequestService {
         if (job == null) return Optional.empty();
         LoadRequest r = job.getRequest();
         boolean apply = ConnectorJob.APPLY_REQUESTED.equals(job.getStatus());
-        if (!LoadRequest.APPROVED.equals(r.getStatus()) || !hashOf(r).equals(job.getApprovalHash())) {
+        boolean readOnlyFirst = r.isRdSales() && !apply && LoadRequest.NEW.equals(r.getStatus());
+        if ((!LoadRequest.APPROVED.equals(r.getStatus()) && !readOnlyFirst) || !hashOf(r).equals(job.getApprovalHash())) {
             job.fail("The approval changed before the connector took this. Nothing was saved.", false);
             return Optional.empty();
         }
@@ -280,7 +307,7 @@ public class LoadRequestService {
         plan.put("warnings", in.warnings() == null ? List.of() : in.warnings());
         try { job.setPlan(json.writeValueAsString(plan), in.fingerprint()); } catch (JacksonException e) { throw new IllegalArgumentException("The plan could not be stored."); }
         job.setStatus(in.ok() ? ConnectorJob.READY : ConnectorJob.BLOCKED);
-        addStep(job, in.ok() ? "Ready: the screen matches the approved list. A different person can now press Save." : "Blocked: the screen differs from the approved list.");
+        addStep(job, in.ok() ? (job.getRequest().isRdSales() ? "Ready: the bills were read. Look at them, approve, then a different person presses Save." : "Ready: the screen matches the approved list. A different person can now press Save.") : "Blocked: the screen differs from the approved list.");
         audit.recordAs("connector", "LOAD_PREPARED", "LoadRequest", job.getRequest().getId(), job.getStatus());
     }
 
@@ -349,7 +376,7 @@ public class LoadRequestService {
     /** A new request for the same lorry and day replaces an earlier one that nobody approved yet. */
     private void replaceEarlierNew(LoadRequest incoming) {
         for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(incoming.getForDate(), incoming.getForDate())) {
-            if (ex.getVehicleCode().equals(incoming.getVehicleCode()) && !ex.isUnload() && LoadRequest.NEW.equals(ex.getStatus())) ex.cancel();
+            if (ex.getVehicleCode().equals(incoming.getVehicleCode()) && ex.isLoad() && LoadRequest.NEW.equals(ex.getStatus())) ex.cancel();
         }
     }
 
@@ -376,6 +403,7 @@ public class LoadRequestService {
         StringBuilder sb = new StringBuilder(r.getVehicleCode()).append('|').append(r.getForDate());
         for (LoadRequestLine l : r.getLines()) if (l.getApproved() > 0) sb.append('\n').append(l.getProductName()).append('|').append(l.getApproved());
         if (r.isUnload()) sb.append("\nunload|").append(r.getCountedTotal());
+        if (r.isRdSales()) sb.append("\nrdsales");
         try {
             byte[] d = MessageDigest.getInstance("SHA-256").digest(sb.toString().getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder();
@@ -424,7 +452,7 @@ public class LoadRequestService {
         }
     }
 
-    private static String kindOf(LoadRequest r) { return r.isReservation() ? "RESERVATION" : r.isUnload() ? "UNLOAD" : "LOAD"; }
+    private static String kindOf(LoadRequest r) { return r.isReservation() ? "RESERVATION" : r.isUnload() ? "UNLOAD" : r.isRdSales() ? "RD_SALES" : "LOAD"; }
 
     RequestOut view(LoadRequest r, String login, boolean admin) {
         List<LineOut> lines = new ArrayList<>();
@@ -443,7 +471,7 @@ public class LoadRequestService {
             }
             List<Step> steps = j.getStepsJson() == null ? List.of() : json.readValue(j.getStepsJson(), new TypeReference<List<Step>>() { });
             boolean sameAsApprover = login != null && login.equalsIgnoreCase(r.getApprovedLogin());
-            boolean can = ConnectorJob.READY.equals(j.getStatus()) && (!sameAsApprover || admin);
+            boolean can = ConnectorJob.READY.equals(j.getStatus()) && LoadRequest.APPROVED.equals(r.getStatus()) && (!sameAsApprover || admin);
             return new JobOut(j.getId(), j.getStatus(), plan, j.getError(), j.isUnsure(), steps, j.getCreatedBy(), j.getAppliedBy(), j.getOverrideNote(), j.getPreparedAt(), j.getFinishedAt(), can);
         } catch (JacksonException e) {
             return new JobOut(j.getId(), j.getStatus(), null, j.getError(), j.isUnsure(), List.of(), j.getCreatedBy(), j.getAppliedBy(), j.getOverrideNote(), j.getPreparedAt(), j.getFinishedAt(), false);

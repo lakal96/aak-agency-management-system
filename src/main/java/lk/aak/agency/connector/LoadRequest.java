@@ -107,6 +107,11 @@ public class LoadRequest {
     public static final String UNLOAD_SOURCE = "unload";
     /** an evening unload of one lorry: the lines come from the Connect Plus screen, the person only says how many packs they counted */
     public boolean isUnload() { return UNLOAD_SOURCE.equals(source); }
+    public static final String RD_SALES_SOURCE = "rdsales";
+    /** RD sales of one lorry and day: the connector reads the tablet bills first, a person looks at them and approves what was read */
+    public boolean isRdSales() { return RD_SALES_SOURCE.equals(source); }
+    /** a real load of stock onto a lorry (not a reservation, an unload or RD sales) */
+    public boolean isLoad() { return !isReservation() && !isUnload() && !isRdSales(); }
     void setCountedTotal(Integer n) { this.countedTotal = n; touch(); }
     public Integer getCountedTotal() { return countedTotal; }
 
