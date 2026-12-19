@@ -85,6 +85,11 @@ public class ApiSecurityConfig {
                                 "/api/v1/purchase-invoices/email-intake/unread", "/api/v1/purchase-invoices/email-intake/heartbeat").permitAll()
                         /* The CBL e-mail box (what arrived, what needs attention): office and owner only, never a sales rep. */
                         .requestMatchers("/api/v1/cbl-email-intake/**").hasAnyRole("ADMIN", "OFFICE")
+                        /* Load requests: owner and office (never a sales rep). The connector has no login: its addresses check a secret token themselves. */
+                        .requestMatchers("/api/v1/load-requests/**").hasAnyRole("ADMIN", "OFFICE")
+                        .requestMatchers("/api/v1/stock/**").hasAnyRole("ADMIN", "OFFICE")
+                        .requestMatchers("/api/v1/today/**").hasAnyRole("ADMIN", "OFFICE")
+                        .requestMatchers("/api/v1/connector/**").permitAll()
                         /* The Control module: the dashboard (acknowledging, signing) is the owner's; the portal is owner and office. */
                         .requestMatchers("/api/v1/control/dashboard/**").hasRole("ADMIN")
                         .requestMatchers("/api/v1/control/**").hasAnyRole("ADMIN", "OFFICE")
