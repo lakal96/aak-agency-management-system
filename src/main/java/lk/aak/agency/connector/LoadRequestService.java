@@ -4,6 +4,7 @@ import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import lk.aak.agency.connector.LoadRequestDtos.*;
+import lk.aak.agency.creditbills.CreditBillService;
 import lk.aak.agency.service.AuditLogService;
 import lk.aak.agency.stocksnap.StockSnapService;
 import lk.aak.agency.util.BusinessTime;
@@ -42,13 +43,15 @@ public class LoadRequestService {
     private final ConnectorHeartbeatRepository beats;
     private final AuditLogService audit;
     private final ObjectMapper json;
+    private final CreditBillService creditBills;
 
-    public LoadRequestService(LoadRequestRepository requests, ConnectorJobRepository jobs, ConnectorHeartbeatRepository beats, AuditLogService audit, ObjectMapper json) {
+    public LoadRequestService(LoadRequestRepository requests, ConnectorJobRepository jobs, ConnectorHeartbeatRepository beats, AuditLogService audit, ObjectMapper json, CreditBillService creditBills) {
         this.requests = requests;
         this.jobs = jobs;
         this.beats = beats;
         this.audit = audit;
         this.json = json;
+        this.creditBills = creditBills;
     }
 
     // ------------------------------------------------------------------ people
@@ -335,6 +338,7 @@ public class LoadRequestService {
         if (in.ok()) {
             job.finish(ConnectorJob.SAVED);
             job.getRequest().markSaved();
+            if (job.getRequest().isRdSales()) creditBills.capture(job.getRequest(), job.getPlanJson());   // every bill confirmed as credit goes on the follow-up list
             addStep(job, in.verified() ? "Saved in Connect Plus and the check afterwards matched." : "Connect Plus said saved, but the check afterwards did not match. Look at Connect Plus.");
         } else {
             job.fail(in.error() == null ? "The save failed." : in.error(), in.unsure());
