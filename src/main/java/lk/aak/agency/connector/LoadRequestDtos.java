@@ -24,6 +24,10 @@ public final class LoadRequestDtos {
 
     public record ReservationRequest(LocalDate forDate) { }
 
+    public record UnloadRequest(String vehicle, LocalDate forDate, Integer counted) { }
+
+    public record CountIn(Integer counted) { }
+
     public record LineOut(Long id, int lineNo, String productName, int asked, Integer onLorry, int approved, Double price) { }
 
     public record Step(String at, String msg) { }
@@ -35,7 +39,7 @@ public final class LoadRequestDtos {
                          String override, LocalDateTime preparedAt, LocalDateTime finishedAt, boolean canApplyBy) { }
 
     public record RequestOut(Long id, String vehicle, LocalDate forDate, String requestedBy, String source, String sourceRef, String status, String kind,
-                             String approvedBy, LocalDateTime approvedAt, LocalDateTime createdAt, List<LineOut> lines, long packs, Double value, boolean valueComplete, JobOut job) { }
+                             String approvedBy, LocalDateTime approvedAt, LocalDateTime createdAt, List<LineOut> lines, long packs, Double value, boolean valueComplete, JobOut job, Integer counted) { }
 
     public record ConnectorStatus(LocalDateTime lastSeen, boolean online, Boolean signedIn, String note) { }
 
@@ -46,7 +50,7 @@ public final class LoadRequestDtos {
 
     public record WorkLine(String productName, int quantity) { }
 
-    public record Work(Long jobId, String action, Long requestId, String vehicle, LocalDate forDate, String approvalHash, List<WorkLine> lines, String fingerprint, String source, String kind) { }
+    public record Work(Long jobId, String action, Long requestId, String vehicle, LocalDate forDate, String approvalHash, List<WorkLine> lines, String fingerprint, String source, String kind, Integer counted) { }
 
     public record Progress(String message) { }
 

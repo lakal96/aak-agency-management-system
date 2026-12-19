@@ -5,6 +5,7 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import lk.aak.agency.connector.LoadRequestDtos.*;
 import lk.aak.agency.service.AuditLogService;
+import lk.aak.agency.stocksnap.StockSnapService;
 import lk.aak.agency.util.BusinessTime;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -95,7 +96,10 @@ public class LoadRequestService {
     public RequestOut approve(Long id, String name, String login, boolean admin) {
         LoadRequest r = find(id);
         if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("This load is not waiting for approval (it is " + r.getStatus().toLowerCase(Locale.ROOT) + ").");
-        if (!r.isReservation() && packs(r) <= 0) throw new IllegalArgumentException("Nothing to approve: every approved quantity is 0.");
+        if (r.isUnload()) {
+            if (r.getCountedTotal() == null) throw new IllegalArgumentException("Type the packs counted on the lorry first.");
+            if (!admin && r.getRequestedBy().equalsIgnoreCase(name)) throw new IllegalArgumentException("The person who counted cannot also approve the count. Ask another checker (the owner may).");
+        } else if (!r.isReservation() && packs(r) <= 0) throw new IllegalArgumentException("Nothing to approve: every approved quantity is 0.");
         r.approve(name, login, hashOf(r));
         audit.record("LOAD_REQUEST_APPROVE", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + " " + packs(r) + " packs");
         return view(r, login, admin);
@@ -166,6 +170,38 @@ public class LoadRequestService {
         return view(r, login, admin);
     }
 
+    /** Starts the evening unload of one lorry: the person who counted the lorry gives the packs. One per lorry and day (a cancelled one does not count). */
+    public RequestOut createUnload(UnloadRequest in, String name, String login, boolean admin) {
+        if (in == null || in.forDate() == null) throw new IllegalArgumentException("The day is missing.");
+        String vehicle = clean(in.vehicle(), 60, "The lorry is missing.");
+        if (!StockSnapService.LORRIES.contains(vehicle)) throw new IllegalArgumentException("Unknown lorry.");
+        LocalDate today = BusinessTime.today();
+        if (in.forDate().isBefore(today.minusDays(2)) || in.forDate().isAfter(today)) throw new IllegalArgumentException("An unload can be started for today or the last two days.");
+        int counted = checkCount(in.counted());
+        for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate()))
+            if (ex.isUnload() && ex.getVehicleCode().equals(vehicle) && !LoadRequest.CANCELLED.equals(ex.getStatus())) throw new IllegalArgumentException("An unload for this lorry and day already exists (it is " + ex.getStatus().toLowerCase(Locale.ROOT) + ").");
+        LoadRequest r = new LoadRequest(vehicle, in.forDate(), clean(name, 100, "Who counted?"), LoadRequest.UNLOAD_SOURCE, "");
+        r.setCountedTotal(counted);
+        requests.save(r);
+        audit.record("UNLOAD_CREATE", "LoadRequest", r.getId(), vehicle + " " + in.forDate() + " counted " + counted);
+        return view(r, login, admin);
+    }
+
+    /** The count can only change while nobody has approved it; changing it later needs a re-open, so an approved count can never move. */
+    public RequestOut setCount(Long id, CountIn in, String login, boolean admin) {
+        LoadRequest r = find(id);
+        if (!r.isUnload()) throw new IllegalArgumentException("Only an unload has a count.");
+        if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("The count can only be changed before it is approved. Re-open it first.");
+        r.setCountedTotal(checkCount(in == null ? null : in.counted()));
+        audit.record("UNLOAD_COUNT", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + " counted " + r.getCountedTotal());
+        return view(r, login, admin);
+    }
+
+    private static int checkCount(Integer n) {
+        if (n == null || n < 0 || n > 1_000_000) throw new IllegalArgumentException("Type the packs counted on the lorry (a number from 0 to 1,000,000).");
+        return n;
+    }
+
     /** Cancels a request nobody has saved. A busy job (reading or saving right now) must finish or be stopped first. */
     public RequestOut cancelRequest(Long id, String login, boolean admin) {
         LoadRequest r = find(id);
@@ -197,7 +233,7 @@ public class LoadRequestService {
         if (!source.equals("inbox") && !source.equals("presales")) throw new IllegalArgumentException("Unknown request source.");
         List<LoadRequest> sameDay = requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate());
         for (LoadRequest ex : sameDay) {
-            if (!ex.getVehicleCode().equals(vehicle) || LoadRequest.CANCELLED.equals(ex.getStatus())) continue;
+            if (!ex.getVehicleCode().equals(vehicle) || ex.isUnload() || LoadRequest.CANCELLED.equals(ex.getStatus())) continue;
             if (ex.getSource().equals(source) && ex.getSourceRef().equals(ref)) { fillMissingPrices(ex, in.lines()); return new ImportResult(ex.getId(), "unchanged"); }
             if (!LoadRequest.NEW.equals(ex.getStatus())) return new ImportResult(ex.getId(), "ignored: the earlier request is already " + ex.getStatus().toLowerCase(Locale.ROOT));
         }
@@ -228,7 +264,7 @@ public class LoadRequestService {
         addStep(job, apply ? "The connector started saving in Connect Plus" : "The connector started filling the Connect Plus screen");
         List<WorkLine> lines = new ArrayList<>();
         for (LoadRequestLine l : r.getLines()) if (l.getApproved() > 0) lines.add(new WorkLine(l.getProductName(), l.getApproved()));
-        return Optional.of(new Work(job.getId(), apply ? "APPLY" : "PREPARE", r.getId(), r.getVehicleCode(), r.getForDate(), job.getApprovalHash(), lines, apply ? job.getFingerprint() : null, "presales".equals(r.getSource()) ? "presales" : "approved", r.isReservation() ? "RESERVATION" : "LOAD"));
+        return Optional.of(new Work(job.getId(), apply ? "APPLY" : "PREPARE", r.getId(), r.getVehicleCode(), r.getForDate(), job.getApprovalHash(), lines, apply ? job.getFingerprint() : null, "presales".equals(r.getSource()) ? "presales" : "approved", kindOf(r), r.getCountedTotal()));
     }
 
     public void progress(Long jobId, Progress in) {
@@ -313,7 +349,7 @@ public class LoadRequestService {
     /** A new request for the same lorry and day replaces an earlier one that nobody approved yet. */
     private void replaceEarlierNew(LoadRequest incoming) {
         for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(incoming.getForDate(), incoming.getForDate())) {
-            if (ex.getVehicleCode().equals(incoming.getVehicleCode()) && LoadRequest.NEW.equals(ex.getStatus())) ex.cancel();
+            if (ex.getVehicleCode().equals(incoming.getVehicleCode()) && !ex.isUnload() && LoadRequest.NEW.equals(ex.getStatus())) ex.cancel();
         }
     }
 
@@ -339,6 +375,7 @@ public class LoadRequestService {
     static String hashOf(LoadRequest r) {
         StringBuilder sb = new StringBuilder(r.getVehicleCode()).append('|').append(r.getForDate());
         for (LoadRequestLine l : r.getLines()) if (l.getApproved() > 0) sb.append('\n').append(l.getProductName()).append('|').append(l.getApproved());
+        if (r.isUnload()) sb.append("\nunload|").append(r.getCountedTotal());
         try {
             byte[] d = MessageDigest.getInstance("SHA-256").digest(sb.toString().getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder();
@@ -387,12 +424,14 @@ public class LoadRequestService {
         }
     }
 
+    private static String kindOf(LoadRequest r) { return r.isReservation() ? "RESERVATION" : r.isUnload() ? "UNLOAD" : "LOAD"; }
+
     RequestOut view(LoadRequest r, String login, boolean admin) {
         List<LineOut> lines = new ArrayList<>();
         for (LoadRequestLine l : r.getLines()) lines.add(new LineOut(l.getId(), l.getLineNo(), l.getProductName(), l.getAsked(), l.getOnLorry(), l.getApproved(), l.getPrice() == null ? null : l.getPrice().doubleValue()));
         ConnectorJob latest = r.getId() == null ? null : jobs.findFirstByRequestIdOrderByIdDesc(r.getId()).orElse(null);
-        return new RequestOut(r.getId(), r.getVehicleCode(), r.getForDate(), r.getRequestedBy(), r.getSource(), r.getSourceRef().isEmpty() ? null : r.getSourceRef(), r.getStatus(), r.isReservation() ? "RESERVATION" : "LOAD",
-                r.getApprovedBy(), r.getApprovedAt(), r.getCreatedAt(), lines, packs(r), valueOf(r), valueComplete(r), latest == null ? null : jobView(latest, r, login, admin));
+        return new RequestOut(r.getId(), r.getVehicleCode(), r.getForDate(), r.getRequestedBy(), r.getSource(), r.getSourceRef().isEmpty() ? null : r.getSourceRef(), r.getStatus(), kindOf(r),
+                r.getApprovedBy(), r.getApprovedAt(), r.getCreatedAt(), lines, packs(r), valueOf(r), valueComplete(r), latest == null ? null : jobView(latest, r, login, admin), r.getCountedTotal());
     }
 
     private JobOut jobView(ConnectorJob j, LoadRequest r, String login, boolean admin) {

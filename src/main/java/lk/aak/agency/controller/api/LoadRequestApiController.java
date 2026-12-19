@@ -77,6 +77,16 @@ public class LoadRequestApiController {
         return service.createReservation(body, a.getName(), a.getName(), admin(a));
     }
 
+    @PostMapping("/unload")
+    public RequestOut createUnload(@RequestBody UnloadRequest body, Authentication a) {
+        return service.createUnload(body, a.getName(), a.getName(), admin(a));
+    }
+
+    @PutMapping("/{id}/count")
+    public RequestOut setCount(@PathVariable Long id, @RequestBody CountIn body, Authentication a) {
+        return service.setCount(id, body, a.getName(), admin(a));
+    }
+
     @PostMapping("/{id}/cancel")
     public RequestOut cancel(@PathVariable Long id, Authentication a) {
         return service.cancelRequest(id, a.getName(), admin(a));

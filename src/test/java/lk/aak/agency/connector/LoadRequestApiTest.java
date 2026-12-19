@@ -300,4 +300,64 @@ class LoadRequestApiTest {
         people("POST", "/api/v1/load-requests/" + id2 + "/cancel", a, null, 200);
         people("POST", "/api/v1/load-requests/reservation", a, other, 200);
     }
+
+    // ---------------------------------------------------------------- the evening unload
+
+    private long unload(String auth, String vehicle, String day, String counted, int expected) throws Exception {
+        var res = mvc.perform(post("/api/v1/load-requests/unload").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"vehicle\":\"" + vehicle + "\",\"forDate\":\"" + day + "\",\"counted\":" + counted + "}")).andExpect(status().is(expected)).andReturn();
+        return expected == 200 ? Long.parseLong(res.getResponse().getContentAsString().replaceAll(".*\"id\":(\\d+).*", "$1")) : -1;
+    }
+
+    @Test
+    void anUnloadNeedsAGoodCountTheCounterCannotApproveItAndTheApprovedCountCannotMove() throws Exception {
+        String a = token("OFFICE"), b = token("OFFICE"), day = BusinessTime.today().toString(), av3 = "MAKOLARTM-AV3";
+        unload(token("SALES_REP"), av3, day, "10", 403);
+        unload(a, av3, day, "-1", 400);
+        unload(a, av3, day, "null", 400);
+        unload(a, "NOPE", day, "10", 400);
+        unload(a, av3, BusinessTime.today().plusDays(1).toString(), "10", 400);
+        long id = unload(a, av3, day, "10", 200);
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.kind").value("UNLOAD")).andExpect(jsonPath("$.counted").value(10)).andExpect(jsonPath("$.status").value("NEW")).andExpect(jsonPath("$.lines.length()").value(0));
+        unload(b, av3, day, "10", 400);                                                       // one per lorry and day
+        people("PUT", "/api/v1/load-requests/" + id + "/count", a, "{\"counted\":12}", 200);
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.counted").value(12));
+        people("POST", "/api/v1/load-requests/" + id + "/approve", a, null, 400);            // the person who counted cannot approve
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 200);
+        people("PUT", "/api/v1/load-requests/" + id + "/count", a, "{\"counted\":13}", 400);  // approved: the count cannot move
+        people("POST", "/api/v1/load-requests/" + id + "/reopen", b, null, 200);
+        people("PUT", "/api/v1/load-requests/" + id + "/count", a, "{\"counted\":13}", 200);
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 200);
+        unload(a, "MAKOLARTM-AV2", day, "0", 200);                                           // another lorry is a different unload
+    }
+
+    @Test
+    void anUnloadGoesThroughPrepareAndASecondPersonSaveWithTheCountSentToTheConnector() throws Exception {
+        String a = token("OFFICE"), b = token("OFFICE"), c = token("OFFICE"), day = BusinessTime.today().toString();
+        long id = unload(a, "MAKOLARTM-AV3", day, "10", 200);
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", b, null, 200);
+        String work = next();
+        assertTrue(work.contains("\"kind\":\"UNLOAD\"") && work.contains("\"action\":\"PREPARE\"") && work.contains("\"counted\":10") && work.contains("\"lines\":[]"), work);
+        String job = jobId(id, b);
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/prepared").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ok\":true,\"issues\":[],\"warnings\":[\"A: sold 5 is more than loaded 4\"],\"plan\":{\"lines\":[[\"ALPHA 50G MRP 50.00\",10]],\"packs\":10,\"amount\":0},\"fingerprint\":\"fu\"}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", c)).andExpect(jsonPath("$.job.status").value("READY")).andExpect(jsonPath("$.job.plan.packs").value(10)).andExpect(jsonPath("$.job.plan.warnings.length()").value(1));
+        people("POST", "/api/v1/load-requests/" + id + "/apply", b, "{\"jobId\":" + job + "}", 400);   // the approver cannot save it
+        people("POST", "/api/v1/load-requests/" + id + "/apply", c, "{\"jobId\":" + job + "}", 200);
+        String apply = next();
+        assertTrue(apply.contains("\"action\":\"APPLY\"") && apply.contains("\"counted\":10") && apply.contains("\"fingerprint\":\"fu\""), apply);
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/applied").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content("{\"ok\":true,\"verified\":true,\"unsure\":false,\"result\":{}}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("SAVED"));
+    }
+
+    @Test
+    void anUnloadNeverBlocksOrReplacesALoadDraftOfTheSameLorryAndDay() throws Exception {
+        String a = token("OFFICE"), day = BusinessTime.today().toString();
+        long id = unload(a, "MAKOLARTM-AV3", day, "10", 200);
+        mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"vehicle\":\"MAKOLARTM-AV3\",\"forDate\":\"" + day + "\",\"requestedBy\":\"Test\",\"sourceRef\":\"ps-u\",\"source\":\"presales\",\"lines\":[{\"productName\":\"A MRP 10.00\",\"asked\":5,\"onLorry\":0,\"price\":9.0}]}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("created"));
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("NEW"));   // not cancelled by the new draft
+    }
 }

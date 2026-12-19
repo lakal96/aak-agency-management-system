@@ -34,6 +34,9 @@ public class LoadRequest {
     @Column(nullable = false, length = 20)
     private String source;
 
+    @Column(name = "counted_total")
+    private Integer countedTotal;
+
     @Column(name = "source_ref", nullable = false, length = 60)
     private String sourceRef = "";
 
@@ -100,6 +103,12 @@ public class LoadRequest {
 
     void markSaved() { this.status = SAVED; touch(); }
     void cancel() { this.status = CANCELLED; touch(); }
+
+    public static final String UNLOAD_SOURCE = "unload";
+    /** an evening unload of one lorry: the lines come from the Connect Plus screen, the person only says how many packs they counted */
+    public boolean isUnload() { return UNLOAD_SOURCE.equals(source); }
+    void setCountedTotal(Integer n) { this.countedTotal = n; touch(); }
+    public Integer getCountedTotal() { return countedTotal; }
 
     public static final String RESERVATION_VEHICLE = "RESERVATION";
     public static final String RESERVATION_SOURCE = "reservation";
