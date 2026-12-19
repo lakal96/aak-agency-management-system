@@ -96,15 +96,14 @@ public class LoadRequestService {
     public RequestOut approve(Long id, String name, String login, boolean admin) {
         LoadRequest r = find(id);
         if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("This load is not waiting for approval (it is " + r.getStatus().toLowerCase(Locale.ROOT) + ").");
-        if (r.isUnload()) {
-            if (r.getCountedTotal() == null) throw new IllegalArgumentException("Type the packs counted on the lorry first.");
-            if (!admin && r.getRequestedBy().equalsIgnoreCase(name)) throw new IllegalArgumentException("The person who counted cannot also approve the count. Ask another checker (the owner may).");
-        } else if (r.isRdSales()) {
-            // the approval is of the bills that were READ from Connect Plus: there must be a fresh, ready reading of exactly this request
+        if (readsFirst(r)) {
+            // RD sales and unloads are read first and approved afterwards: the approval is of the list that was READ from Connect Plus
             ConnectorJob seen = jobs.findFirstByRequestIdOrderByIdDesc(r.getId()).orElse(null);
-            if (seen == null || !ConnectorJob.READY.equals(seen.getStatus())) throw new IllegalArgumentException("Read the bills from Connect Plus first (press Read the bills). Approve only what you have looked at.");
+            if (seen == null || !ConnectorJob.READY.equals(seen.getStatus())) throw new IllegalArgumentException("Read the items from Connect Plus first. Approve only what you have looked at.");
             expire(seen);
-            if (!ConnectorJob.READY.equals(seen.getStatus())) throw new IllegalArgumentException("The reading is too old. Read the bills again, then approve.");
+            if (!ConnectorJob.READY.equals(seen.getStatus())) throw new IllegalArgumentException("The reading is too old. Read it again, then approve.");
+            if (!hashOf(r).equals(seen.getApprovalHash())) throw new IllegalArgumentException("The count changed after the reading. Read it again, then approve.");
+            if (r.isUnload() && r.getCountedTotal() != null && !admin && r.getRequestedBy().equalsIgnoreCase(name)) throw new IllegalArgumentException("The person who counted cannot also approve the count. Ask another checker (the owner may).");
         } else if (!r.isReservation() && packs(r) <= 0) throw new IllegalArgumentException("Nothing to approve: every approved quantity is 0.");
         r.approve(name, login, hashOf(r));
         audit.record("LOAD_REQUEST_APPROVE", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + " " + packs(r) + " packs");
@@ -123,16 +122,16 @@ public class LoadRequestService {
 
     public RequestOut prepare(Long id, String name, String login, boolean admin) {
         LoadRequest r = find(id);
-        if (r.isRdSales()) {
-            // RD sales are read first and approved afterwards: the reading is the thing a person approves
-            if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("This has been approved already. Open it again if the bills must be read again.");
+        if (readsFirst(r)) {
+            // read first, approved afterwards: the reading is the thing a person approves
+            if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("This has been approved already. Open it again if it must be read again.");
         } else {
             if (!LoadRequest.APPROVED.equals(r.getStatus())) throw new IllegalArgumentException("Approve the load first.");
             if (!hashOf(r).equals(r.getApprovalHash())) throw new IllegalArgumentException("The approved quantities changed after approval. Re-open the load and approve it again.");
         }
         if (!jobs.findByRequestIdAndStatusIn(r.getId(), List.of(ConnectorJob.APPLYING, ConnectorJob.APPLY_REQUESTED)).isEmpty()) throw new IllegalArgumentException("It is being saved right now.");
         cancelOpenJobs(r, "Replaced by a newer preparation");
-        ConnectorJob job = new ConnectorJob(r, r.isRdSales() ? hashOf(r) : r.getApprovalHash(), name);
+        ConnectorJob job = new ConnectorJob(r, readsFirst(r) ? hashOf(r) : r.getApprovalHash(), name);
         addStep(job, "Prepare asked by " + name + ". Nothing will be saved in Connect Plus.");
         jobs.save(job);
         audit.record("LOAD_PREPARE", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate());
@@ -188,13 +187,13 @@ public class LoadRequestService {
         if (!StockSnapService.LORRIES.contains(vehicle)) throw new IllegalArgumentException("Unknown lorry.");
         LocalDate today = BusinessTime.today();
         if (in.forDate().isBefore(today.minusDays(2)) || in.forDate().isAfter(today)) throw new IllegalArgumentException("An unload can be started for today or the last two days.");
-        int counted = checkCount(in.counted());
+        Integer counted = in.counted() == null ? null : checkCount(in.counted());
         for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate()))
             if (ex.isUnload() && ex.getVehicleCode().equals(vehicle) && !LoadRequest.CANCELLED.equals(ex.getStatus())) throw new IllegalArgumentException("An unload for this lorry and day already exists (it is " + ex.getStatus().toLowerCase(Locale.ROOT) + ").");
         LoadRequest r = new LoadRequest(vehicle, in.forDate(), clean(name, 100, "Who counted?"), LoadRequest.UNLOAD_SOURCE, "");
         r.setCountedTotal(counted);
         requests.save(r);
-        audit.record("UNLOAD_CREATE", "LoadRequest", r.getId(), vehicle + " " + in.forDate() + " counted " + counted);
+        audit.record("UNLOAD_CREATE", "LoadRequest", r.getId(), vehicle + " " + in.forDate() + (counted == null ? " no count" : " counted " + counted));
         return view(r, login, admin);
     }
 
@@ -218,8 +217,9 @@ public class LoadRequestService {
         LoadRequest r = find(id);
         if (!r.isUnload()) throw new IllegalArgumentException("Only an unload has a count.");
         if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("The count can only be changed before it is approved. Re-open it first.");
-        r.setCountedTotal(checkCount(in == null ? null : in.counted()));
-        audit.record("UNLOAD_COUNT", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + " counted " + r.getCountedTotal());
+        r.setCountedTotal(in == null || in.counted() == null ? null : checkCount(in.counted()));
+        cancelOpenJobs(r, "The count changed: the reading is withdrawn");
+        audit.record("UNLOAD_COUNT", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + (r.getCountedTotal() == null ? " count removed" : " counted " + r.getCountedTotal()));
         return view(r, login, admin);
     }
 
@@ -281,7 +281,7 @@ public class LoadRequestService {
         if (job == null) return Optional.empty();
         LoadRequest r = job.getRequest();
         boolean apply = ConnectorJob.APPLY_REQUESTED.equals(job.getStatus());
-        boolean readOnlyFirst = r.isRdSales() && !apply && LoadRequest.NEW.equals(r.getStatus());
+        boolean readOnlyFirst = readsFirst(r) && !apply && LoadRequest.NEW.equals(r.getStatus());
         if ((!LoadRequest.APPROVED.equals(r.getStatus()) && !readOnlyFirst) || !hashOf(r).equals(job.getApprovalHash())) {
             job.fail("The approval changed before the connector took this. Nothing was saved.", false);
             return Optional.empty();
@@ -331,6 +331,9 @@ public class LoadRequestService {
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /** RD sales and unloads are READ from Connect Plus first (nothing is saved); a person approves what was read; another person saves. */
+    private static boolean readsFirst(LoadRequest r) { return r.isRdSales() || r.isUnload(); }
 
     private LoadRequest find(Long id) {
         return requests.findById(id).orElseThrow(() -> new NoSuchElementException("That load request was not found."));
