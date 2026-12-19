@@ -449,4 +449,52 @@ class LoadRequestApiTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("created"));
         mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("NEW"));
     }
+
+    // ---------------------------------------------------------------- Day End of a territory (read first, approve what was read, another person saves)
+
+    private long dayEnd(String auth, String territory, String day, int expected) throws Exception {
+        var res = mvc.perform(post("/api/v1/load-requests/day-end").header("Authorization", auth).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"territory\":\"" + territory + "\",\"forDate\":\"" + day + "\"}")).andExpect(status().is(expected)).andReturn();
+        return expected == 200 ? Long.parseLong(res.getResponse().getContentAsString().replaceAll(".*\"id\":(\\d+).*", "$1")) : -1;
+    }
+
+    @Test
+    void dayEndNeedsAKnownTerritoryAndARecentDayAndIsOnePerTerritoryAndDayWithoutDisturbingTheLorryLoads() throws Exception {
+        String a = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString();
+        dayEnd(token("SALES_REP"), "MAKOLARTM-A", day, 403);
+        dayEnd(a, "MAKOLARTM-AV4", day, 400);                                                   // a lorry is not a territory
+        dayEnd(a, "NOPE", day, 400);
+        dayEnd(a, "MAKOLARTM-A", BusinessTime.today().plusDays(1).toString(), 400);
+        long id = dayEnd(a, "MAKOLARTM-A", day, 200);
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.kind").value("DAY_END")).andExpect(jsonPath("$.status").value("NEW"));
+        dayEnd(token("OFFICE"), "MAKOLARTM-A", day, 400);
+        dayEnd(a, "SMMTMAKOLA-A", day, 200);                                                    // the other territory is separate
+        // lorry A has the same code as its territory: a load draft for lorry A must not be mixed up with the Day End
+        mvc.perform(post("/api/v1/connector/load-requests/import").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"vehicle\":\"MAKOLARTM-A\",\"forDate\":\"" + BusinessTime.today() + "\",\"requestedBy\":\"Test\",\"sourceRef\":\"ps-de\",\"source\":\"presales\",\"lines\":[{\"productName\":\"A MRP 10.00\",\"asked\":5,\"onLorry\":0,\"price\":9.0}]}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.outcome").value("created"));
+        people("POST", "/api/v1/load-requests/" + id + "/cancel", a, null, 200);
+        dayEnd(a, "MAKOLARTM-A", day, 200);                                                     // a cancelled one does not count
+    }
+
+    @Test
+    void dayEndIsReadFirstApprovedByOnePersonAndSavedByAnother() throws Exception {
+        String a = token("OFFICE"), b = token("OFFICE"), c = token("OFFICE"), day = BusinessTime.today().minusDays(1).toString();
+        long id = dayEnd(a, "MAKOLARTM-A", day, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 400);               // nothing was read yet
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", a, null, 200);
+        String work = next();
+        assertTrue(work.contains("\"kind\":\"DAY_END\"") && work.contains("\"action\":\"PREPARE\"") && work.contains("\"vehicle\":\"MAKOLARTM-A\""), work);
+        String job = jobId(id, a);
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/prepared").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ok\":true,\"issues\":[],\"warnings\":[\"RD sales of this day are not confirmed yet\"],\"plan\":{\"lines\":[[\"MAKOLARTM-A: Loading Completed, Unloading Completed\",2]],\"packs\":4,\"amount\":0},\"fingerprint\":\"fd1\"}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", c)).andExpect(jsonPath("$.job.status").value("READY")).andExpect(jsonPath("$.job.canApplyBy").value(false));
+        people("POST", "/api/v1/load-requests/" + id + "/approve", b, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/apply", b, "{\"jobId\":" + job + "}", 400);   // the approver cannot do it
+        people("POST", "/api/v1/load-requests/" + id + "/apply", c, "{\"jobId\":" + job + "}", 200);
+        String apply = next();
+        assertTrue(apply.contains("\"action\":\"APPLY\"") && apply.contains("\"kind\":\"DAY_END\"") && apply.contains("\"fingerprint\":\"fd1\""), apply);
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/applied").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content("{\"ok\":true,\"verified\":true,\"unsure\":false,\"result\":{}}")).andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", a)).andExpect(jsonPath("$.status").value("SAVED"));
+    }
 }

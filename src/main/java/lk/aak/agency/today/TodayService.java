@@ -86,7 +86,8 @@ public class TodayService {
         for (var e : SHORT.entrySet()) {
             String v = e.getKey();
             LoadRequest load = reqs.stream().filter((r) -> r.getVehicleCode().equals(v) && r.isLoad() && !LoadRequest.CANCELLED.equals(r.getStatus())).findFirst().orElse(null);
-            StockSnapshot open = snaps.findFirstByScopeAndStatusOrderByIdDesc(v, StockSnapshot.OK).orElse(null);
+            // the reading OF THIS DAY first: looking at another day and reading its stock must not hide this day's stock
+            StockSnapshot open = snaps.findFirstByScopeAndStatusAndAsOfDateOrderByIdDesc(v, StockSnapshot.OK, d).orElseGet(() -> snaps.findFirstByScopeAndStatusOrderByIdDesc(v, StockSnapshot.OK).orElse(null));
             boolean openForDay = open != null && d.equals(open.getAsOfDate());
             long packs = load == null ? 0 : load.getLines().stream().mapToLong((l) -> l.getApproved() > 0 ? l.getApproved() : l.getAsked()).sum();
             lorries.add(new LorryOut(v, e.getValue(), VAN.equals(v), flagsOf(today.get(v)), flagsOf(prev.get(v)), openForDay ? open.getTotalPacks() : null, open == null ? null : open.getTakenAt(), openForDay,

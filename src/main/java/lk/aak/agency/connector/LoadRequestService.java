@@ -212,6 +212,24 @@ public class LoadRequestService {
         return view(r, login, admin);
     }
 
+    /** The two territories of Connect Plus (Day End is done per territory, not per lorry). */
+    static final List<String> TERRITORIES = List.of("MAKOLARTM-A", "SMMTMAKOLA-A");
+
+    /** Starts the Day End of one territory and day: the connector reads the lorries' work status, a person approves what was read, another person saves. */
+    public RequestOut createDayEnd(DayEndRequest in, String name, String login, boolean admin) {
+        if (in == null || in.forDate() == null) throw new IllegalArgumentException("The day is missing.");
+        String territory = clean(in.territory(), 60, "The territory is missing.");
+        if (!TERRITORIES.contains(territory)) throw new IllegalArgumentException("Unknown territory.");
+        LocalDate today = BusinessTime.today();
+        if (in.forDate().isBefore(today.minusDays(4)) || in.forDate().isAfter(today)) throw new IllegalArgumentException("Day End can be started for today or the last four days.");
+        for (LoadRequest ex : requests.findByForDateBetweenOrderByForDateDescIdDesc(in.forDate(), in.forDate()))
+            if (ex.isDayEnd() && ex.getVehicleCode().equals(territory) && !LoadRequest.CANCELLED.equals(ex.getStatus())) throw new IllegalArgumentException("Day End for this territory and day already exists (it is " + ex.getStatus().toLowerCase(Locale.ROOT) + ").");
+        LoadRequest r = new LoadRequest(territory, in.forDate(), clean(name, 100, "Who is asking?"), LoadRequest.DAY_END_SOURCE, "");
+        requests.save(r);
+        audit.record("DAYEND_CREATE", "LoadRequest", r.getId(), territory + " " + in.forDate());
+        return view(r, login, admin);
+    }
+
     /** The count can only change while nobody has approved it; changing it later needs a re-open, so an approved count can never move. */
     public RequestOut setCount(Long id, CountIn in, String login, boolean admin) {
         LoadRequest r = find(id);
@@ -307,7 +325,7 @@ public class LoadRequestService {
         plan.put("warnings", in.warnings() == null ? List.of() : in.warnings());
         try { job.setPlan(json.writeValueAsString(plan), in.fingerprint()); } catch (JacksonException e) { throw new IllegalArgumentException("The plan could not be stored."); }
         job.setStatus(in.ok() ? ConnectorJob.READY : ConnectorJob.BLOCKED);
-        addStep(job, in.ok() ? (job.getRequest().isRdSales() ? "Ready: the bills were read. Look at them, approve, then a different person presses Save." : "Ready: the screen matches the approved list. A different person can now press Save.") : "Blocked: the screen differs from the approved list.");
+        addStep(job, in.ok() ? (job.getRequest().isRdSales() ? "Ready: the bills were read. Look at them, approve, then a different person presses Save." : job.getRequest().isDayEnd() ? "Ready: the lorries were read. Look at them, approve, then a different person presses Save." : job.getRequest().isUnload() ? "Ready: the items were read. Check them, approve, then a different person presses Save." : "Ready: the screen matches the approved list. A different person can now press Save.") : "Blocked: the screen differs from the approved list.");
         audit.recordAs("connector", "LOAD_PREPARED", "LoadRequest", job.getRequest().getId(), job.getStatus());
     }
 
@@ -332,8 +350,8 @@ public class LoadRequestService {
 
     // ------------------------------------------------------------------ helpers
 
-    /** RD sales and unloads are READ from Connect Plus first (nothing is saved); a person approves what was read; another person saves. */
-    private static boolean readsFirst(LoadRequest r) { return r.isRdSales() || r.isUnload(); }
+    /** RD sales, unloads and Day End are READ from Connect Plus first (nothing is saved); a person approves what was read; another person saves. */
+    private static boolean readsFirst(LoadRequest r) { return r.isRdSales() || r.isUnload() || r.isDayEnd(); }
 
     private LoadRequest find(Long id) {
         return requests.findById(id).orElseThrow(() -> new NoSuchElementException("That load request was not found."));
@@ -407,6 +425,7 @@ public class LoadRequestService {
         for (LoadRequestLine l : r.getLines()) if (l.getApproved() > 0) sb.append('\n').append(l.getProductName()).append('|').append(l.getApproved());
         if (r.isUnload()) sb.append("\nunload|").append(r.getCountedTotal());
         if (r.isRdSales()) sb.append("\nrdsales");
+        if (r.isDayEnd()) sb.append("\ndayend");
         try {
             byte[] d = MessageDigest.getInstance("SHA-256").digest(sb.toString().getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder();
@@ -455,7 +474,7 @@ public class LoadRequestService {
         }
     }
 
-    private static String kindOf(LoadRequest r) { return r.isReservation() ? "RESERVATION" : r.isUnload() ? "UNLOAD" : r.isRdSales() ? "RD_SALES" : "LOAD"; }
+    private static String kindOf(LoadRequest r) { return r.isReservation() ? "RESERVATION" : r.isUnload() ? "UNLOAD" : r.isRdSales() ? "RD_SALES" : r.isDayEnd() ? "DAY_END" : "LOAD"; }
 
     RequestOut view(LoadRequest r, String login, boolean admin) {
         List<LineOut> lines = new ArrayList<>();

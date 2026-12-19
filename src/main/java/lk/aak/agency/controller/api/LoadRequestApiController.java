@@ -87,6 +87,11 @@ public class LoadRequestApiController {
         return service.createRdSales(body, a.getName(), a.getName(), admin(a));
     }
 
+    @PostMapping("/day-end")
+    public RequestOut createDayEnd(@RequestBody DayEndRequest body, Authentication a) {
+        return service.createDayEnd(body, a.getName(), a.getName(), admin(a));
+    }
+
     @PutMapping("/{id}/count")
     public RequestOut setCount(@PathVariable Long id, @RequestBody CountIn body, Authentication a) {
         return service.setCount(id, body, a.getName(), admin(a));

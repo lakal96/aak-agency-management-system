@@ -30,6 +30,8 @@ public final class LoadRequestDtos {
 
     public record RdSalesRequest(String vehicle, LocalDate forDate) { }
 
+    public record DayEndRequest(String territory, LocalDate forDate) { }
+
     public record LineOut(Long id, int lineNo, String productName, int asked, Integer onLorry, int approved, Double price) { }
 
     public record Step(String at, String msg) { }

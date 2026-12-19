@@ -149,6 +149,16 @@ class TodayApiTest {
     }
 
     @Test
+    void readingAnotherDaysStockDoesNotHideTodaysStock() throws Exception {
+        String a = token("OFFICE");
+        importDraft(AV3, 4018, "ps-3");
+        String snap = "{\"scope\":\"" + AV3 + "\",\"asOfDate\":\"%s\",\"sourceScreen\":\"Loading screen opening balance\",\"totalPacks\":%d,\"lines\":[{\"productName\":\"A MRP 10.00\",\"packs\":%d,\"sellingPrice\":9.0}]}";
+        mvc.perform(post("/api/v1/connector/snapshots").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content(String.format(snap, BusinessTime.today(), 5822, 5822))).andExpect(status().isOk());
+        mvc.perform(post("/api/v1/connector/snapshots").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON).content(String.format(snap, BusinessTime.today().minusDays(1), 7456, 7456))).andExpect(status().isOk());   // read later, for yesterday
+        board(a).andExpect(jsonPath("$.warnings[?(@.code=='STOCK_COVERS_LIST' && @.vehicle=='MAKOLARTM-AV3')]").exists()).andExpect(jsonPath("$.lorries[?(@.vehicle=='MAKOLARTM-AV3')].openingPacks").value(5822));
+    }
+
+    @Test
     void aDayOutsideTheLastThreeDaysAndTheNextTwoIsRefused() throws Exception {
         String a = token("OFFICE");
         mvc.perform(get("/api/v1/today").param("date", BusinessTime.today().minusDays(10).toString()).header("Authorization", a)).andExpect(status().isBadRequest());

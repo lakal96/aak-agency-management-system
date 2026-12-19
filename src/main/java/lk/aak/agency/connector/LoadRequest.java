@@ -110,8 +110,11 @@ public class LoadRequest {
     public static final String RD_SALES_SOURCE = "rdsales";
     /** RD sales of one lorry and day: the connector reads the tablet bills first, a person looks at them and approves what was read */
     public boolean isRdSales() { return RD_SALES_SOURCE.equals(source); }
-    /** a real load of stock onto a lorry (not a reservation, an unload or RD sales) */
-    public boolean isLoad() { return !isReservation() && !isUnload() && !isRdSales(); }
+    public static final String DAY_END_SOURCE = "dayend";
+    /** Day End of one TERRITORY and day (the vehicle code holds the territory name): the connector reads the lorries' work status first */
+    public boolean isDayEnd() { return DAY_END_SOURCE.equals(source); }
+    /** a real load of stock onto a lorry (not a reservation, an unload, RD sales or Day End) */
+    public boolean isLoad() { return !isReservation() && !isUnload() && !isRdSales() && !isDayEnd(); }
     void setCountedTotal(Integer n) { this.countedTotal = n; touch(); }
     public Integer getCountedTotal() { return countedTotal; }
 
