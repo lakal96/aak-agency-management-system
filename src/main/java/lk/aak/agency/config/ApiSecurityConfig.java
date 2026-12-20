@@ -91,6 +91,7 @@ public class ApiSecurityConfig {
                         .requestMatchers("/api/v1/today/**").hasAnyRole("ADMIN", "OFFICE")
                         /* Credit-bill follow-up: owner and office (never a sales rep). */
                         .requestMatchers("/api/v1/credit-bills/**").hasAnyRole("ADMIN", "OFFICE")
+                        .requestMatchers("/api/v1/cash-sheets/**").hasAnyRole("ADMIN", "OFFICE")
                         .requestMatchers("/api/v1/connector/**").permitAll()
                         /* The Control module: the dashboard (acknowledging, signing) is the owner's; the portal is owner and office. */
                         .requestMatchers("/api/v1/control/dashboard/**").hasRole("ADMIN")

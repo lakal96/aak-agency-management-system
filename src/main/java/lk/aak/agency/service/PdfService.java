@@ -65,21 +65,21 @@ public class PdfService {
     private static volatile byte[] sinhalaBoldBytes;
 
     /** Size, weight and colour of a piece of text (the typeface is chosen per character). */
-    private record Style(float size, boolean bold, Color color) {
+    public record Style(float size, boolean bold, Color color) {
     }
 
     /**
      * The fonts of ONE document. BaseFont objects keep per-document subset state, so each PDF gets its
      * own (the TTF bytes themselves are read once and cached).
      */
-    private static final class Fonts {
+    public static final class Fonts {
 
         private final BaseFont latin;
         private final BaseFont latinBold;
         private final BaseFont sinhala;
         private final BaseFont sinhalaBold;
 
-        Fonts() {
+        public Fonts() {
             try {
                 latin = BaseFont.createFont(BaseFont.HELVETICA, BaseFont.WINANSI, BaseFont.NOT_EMBEDDED);
                 latinBold = BaseFont.createFont(BaseFont.HELVETICA_BOLD, BaseFont.WINANSI, BaseFont.NOT_EMBEDDED);
@@ -109,7 +109,7 @@ public class PdfService {
         }
 
         /** Text in the given style: Latin from Helvetica, Sinhala (and anything else Helvetica lacks) from Noto. */
-        Phrase phrase(String text, Style style) {
+        public Phrase phrase(String text, Style style) {
             FontSelector selector = new FontSelector();
             selector.addFont(new Font(style.bold() ? latinBold : latin, style.size(), Font.NORMAL, style.color()));
             selector.addFont(new Font(style.bold() ? sinhalaBold : sinhala, style.size(), Font.NORMAL, style.color()));
