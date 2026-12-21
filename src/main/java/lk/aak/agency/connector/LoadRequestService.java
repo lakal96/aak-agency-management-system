@@ -96,6 +96,45 @@ public class LoadRequestService {
         return view(r, login, admin);
     }
 
+    private static final java.util.regex.Pattern SHORT = java.util.regex.Pattern.compile("^(.*): loads (\\d+) but Main Stores has only (\\d+)$");
+
+    /**
+     * "Fit to Main Stores stock": the last reading of this load said which lines ask for more than Main Stores has ("X: loads 11 but Main Stores
+     * has only 3"). Those lines are lowered to what the store has (0 removes the line from the load). The approval is withdrawn if there was one, and what was
+     * left out is returned and written to the audit log, so the shortage is never lost. Nothing is changed in Connect Plus; the list must be read and approved again.
+     */
+    public FitOut fitToStock(Long id, String login, boolean admin) {
+        LoadRequest r = find(id);
+        if (!r.isLoad()) throw new IllegalArgumentException("Only a load can be fitted to Main Stores stock.");
+        if (LoadRequest.SAVED.equals(r.getStatus())) throw new IllegalArgumentException("This load was already saved in Connect Plus.");
+        ConnectorJob last = jobs.findFirstByRequestIdOrderByIdDesc(r.getId()).orElse(null);
+        if (last == null || last.getPlanJson() == null) throw new IllegalArgumentException("Read the items first: the shortage comes from Connect Plus's own answer.");
+        List<String> issues = new ArrayList<>();
+        try {
+            Map<String, Object> plan = json.readValue(last.getPlanJson(), new tools.jackson.core.type.TypeReference<Map<String, Object>>() { });
+            if (plan.get("issues") instanceof List<?> l) for (Object o : l) issues.add(String.valueOf(o));
+        } catch (JacksonException e) {
+            throw new IllegalArgumentException("The last reading could not be understood. Read the items again.");
+        }
+        Map<String, Integer> store = new LinkedHashMap<>();
+        for (String issue : issues) {
+            java.util.regex.Matcher m = SHORT.matcher(issue.trim());
+            if (m.matches()) store.put(m.group(1).trim(), Integer.parseInt(m.group(3)));
+        }
+        if (store.isEmpty()) throw new IllegalArgumentException("The last reading did not report a Main Stores shortage, so there is nothing to fit. Read the items again.");
+        if (LoadRequest.APPROVED.equals(r.getStatus())) reopen(id, login, admin);
+        List<FitLine> lowered = new ArrayList<>();
+        for (LoadRequestLine line : r.getLines()) {
+            Integer has = store.get(line.getProductName());
+            if (has == null || line.getApproved() <= has) continue;
+            lowered.add(new FitLine(line.getProductName(), line.getApproved(), has, line.getApproved() - has));
+            line.setApproved(has);
+        }
+        r.touch();
+        audit.record("LOAD_FIT_TO_STOCK", "LoadRequest", r.getId(), r.getVehicleCode() + " " + r.getForDate() + ": " + (lowered.isEmpty() ? "nothing to lower" : lowered.stream().map(l -> l.productName() + " " + l.was() + "→" + l.now()).collect(java.util.stream.Collectors.joining("; "))));
+        return new FitOut(view(r, login, admin), lowered);
+    }
+
     public RequestOut approve(Long id, String name, String login, boolean admin) {
         LoadRequest r = find(id);
         if (!LoadRequest.NEW.equals(r.getStatus())) throw new IllegalArgumentException("This load is not waiting for approval (it is " + r.getStatus().toLowerCase(Locale.ROOT) + ").");

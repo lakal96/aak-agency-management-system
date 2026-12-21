@@ -129,6 +129,67 @@ class LoadRequestApiTest {
         people("POST", "/api/v1/load-requests/" + id + "/reopen", second, null, 400);      // a saved load cannot be reopened
     }
 
+    // ---------------------------------------------------------------- fit to Main Stores stock
+
+    private void preparedWithIssues(String job, String issuesJson) throws Exception {
+        mvc.perform(post("/api/v1/connector/jobs/" + job + "/prepared").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ok\":false,\"issues\":" + issuesJson + ",\"warnings\":[],\"plan\":{\"lines\":[],\"packs\":0,\"amount\":0},\"fingerprint\":\"abc\"}")).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void fitToStockLowersOnlyTheShortLinesToWhatTheStoreHasWithdrawsTheApprovalAndKeepsTheShortfall() throws Exception {
+        String checker = token("OFFICE");
+        long id = importRequest("11");
+        people("POST", "/api/v1/load-requests/" + id + "/fit-to-stock", checker, null, 400);              // nothing was read yet
+        people("POST", "/api/v1/load-requests/" + id + "/approve", checker, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", checker, null, 200);
+        next();
+        String job = jobId(id, checker);
+        preparedWithIssues(job, "[\"ALPHA 50G MRP 50.00: loads 72 but Main Stores has only 30\",\"BETA 100G MRP 100.00: loads 24 but Main Stores has only 0\"]");
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", checker)).andExpect(jsonPath("$.job.status").value("BLOCKED"));
+
+        mvc.perform(post("/api/v1/load-requests/" + id + "/fit-to-stock").header("Authorization", checker)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.lowered.length()").value(2))
+                .andExpect(jsonPath("$.lowered[0].productName").value("ALPHA 50G MRP 50.00")).andExpect(jsonPath("$.lowered[0].was").value(72)).andExpect(jsonPath("$.lowered[0].now").value(30)).andExpect(jsonPath("$.lowered[0].notLoaded").value(42))
+                .andExpect(jsonPath("$.lowered[1].now").value(0)).andExpect(jsonPath("$.lowered[1].notLoaded").value(24))
+                .andExpect(jsonPath("$.request.status").value("NEW")).andExpect(jsonPath("$.request.packs").value(30));
+        // the asked quantity is never changed, only what will be loaded
+        mvc.perform(get("/api/v1/load-requests/" + id).header("Authorization", checker)).andExpect(jsonPath("$.lines[0].asked").value(72)).andExpect(jsonPath("$.lines[0].approved").value(30));
+        // pressing it again changes nothing more; it can be read, approved and prepared again
+        mvc.perform(post("/api/v1/load-requests/" + id + "/fit-to-stock").header("Authorization", checker)).andExpect(status().isOk()).andExpect(jsonPath("$.lowered.length()").value(0));
+        people("POST", "/api/v1/load-requests/" + id + "/approve", checker, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", checker, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/fit-to-stock", token("SALES_REP"), null, 403);
+    }
+
+    @Test
+    void fitToStockRefusesWhenTheLastReadingHadADifferentProblem() throws Exception {
+        String checker = token("OFFICE");
+        long id = importRequest("12");
+        people("POST", "/api/v1/load-requests/" + id + "/approve", checker, null, 200);
+        people("POST", "/api/v1/load-requests/" + id + "/prepare", checker, null, 200);
+        next();
+        String job = jobId(id, checker);
+        preparedWithIssues(job, "[\"date on screen is 01-01-2020, expected something else\"]");
+        people("POST", "/api/v1/load-requests/" + id + "/fit-to-stock", checker, null, 400);
+    }
+
+    @Test
+    void fitToStockRefusesASavedLoad() throws Exception {
+        String checker = token("OFFICE"), second = token("OFFICE");
+        long saved = importRequest("13");
+        people("POST", "/api/v1/load-requests/" + saved + "/approve", checker, null, 200);
+        people("POST", "/api/v1/load-requests/" + saved + "/prepare", checker, null, 200);
+        next();
+        String j2 = jobId(saved, checker);
+        prepared(j2, true);
+        people("POST", "/api/v1/load-requests/" + saved + "/apply", second, "{\"jobId\":" + j2 + "}", 200);
+        next();
+        mvc.perform(post("/api/v1/connector/jobs/" + j2 + "/applied").header("X-Connector-Token", CT).contentType(MediaType.APPLICATION_JSON)
+                .content("{\"ok\":true,\"verified\":true,\"unsure\":false,\"result\":{}}")).andExpect(status().isNoContent());
+        people("POST", "/api/v1/load-requests/" + saved + "/fit-to-stock", checker, null, 400);
+    }
+
     @Test
     void theOwnerMayPressSaveOnALoadTheOwnerApprovedAndItIsFlagged() throws Exception {
         String owner = token("ADMIN");

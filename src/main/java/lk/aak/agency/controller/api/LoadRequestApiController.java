@@ -57,6 +57,11 @@ public class LoadRequestApiController {
         return service.approve(id, a.getName(), a.getName(), admin(a));
     }
 
+    @PostMapping("/{id}/fit-to-stock")
+    public FitOut fitToStock(@PathVariable Long id, Authentication a) {
+        return service.fitToStock(id, a.getName(), admin(a));
+    }
+
     @PostMapping("/{id}/reopen")
     public RequestOut reopen(@PathVariable Long id, Authentication a) {
         return service.reopen(id, a.getName(), admin(a));

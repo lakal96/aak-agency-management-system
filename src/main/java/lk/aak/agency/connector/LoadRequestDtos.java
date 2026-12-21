@@ -22,6 +22,11 @@ public final class LoadRequestDtos {
 
     public record ApplyRequest(Long jobId) { }
 
+    /** A line that was lowered to what Main Stores has: asked is what was approved before, now is what it is now, notLoaded is the difference. */
+    public record FitLine(String productName, int was, int now, int notLoaded) { }
+
+    public record FitOut(RequestOut request, List<FitLine> lowered) { }
+
     public record ReservationRequest(LocalDate forDate) { }
 
     public record UnloadRequest(String vehicle, LocalDate forDate, Integer counted) { }
